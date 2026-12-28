@@ -1,0 +1,101 @@
+[package]
+name = "deep_search"
+version = "2.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Instant, typo-tolerant file finder and disk space map for Windows and Linux"
+license = "MIT"
+
+[lib]
+name = "deep_search"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deep_search"
+path = "src/main.rs"
+
+# Moteur en ligne de commande : mêmes résultats que l'interface, utile pour les scripts et les mesures.
+[[bin]]
+name = "dsq"
+path = "src/bin/dsq.rs"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu", "accesskit", "default_fonts", "clipboard", "links"] }
+egui = "0.37"
+
+# Moteur
+rayon = "1.12"
+memchr = "2.8"
+aho-corasick = "1.1"
+regex = "1.13"
+unicode-normalization = "0.1"
+rustc-hash = "2"
+crossbeam-channel = "0.5"
+parking_lot = "0.13"
+time = { version = "0.3", features = ["local-offset"] }
+
+# Persistance
+lz4_flex = "0.14"
+crc32fast = "1.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Mises à jour en direct
+notify = { version = "8.2", default-features = false }
+
+# Lecture du contenu
+encoding_rs = "0.8"
+zip = { version = "6", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+pdf-extract = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+
+# Dialogues natifs et couleur de la barre de titre
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6", "xdg-portal", "wayland"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+# Les objets COM du Shell, que windows-sys ne décrit pas : eux seuls disent si la Corbeille gardera un fichier.
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+# L'affichage, sous les deux systèmes de fenêtres de Linux.
+eframe = { version = "0.37", default-features = false, features = ["wayland", "x11"] }
+
+[dev-dependencies]
+time = { version = "0.3", features = ["macros"] }
+egui_kittest = { version = "0.37", features = ["eframe", "wgpu", "snapshot"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+# Conserver le déroulement de pile : une panique dans un worker doit rester récupérable.
+panic = "unwind"
+
+# Les décodeurs et l'interface restent rapides même en développement.
+[profile.dev.package."*"]
+opt-level = 2

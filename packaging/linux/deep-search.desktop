@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Deep Search
+GenericName=File finder
+GenericName[fr]=Recherche de fichiers
+Comment=Find any file instantly and see what fills your disks
+Comment[fr]=Retrouver un fichier et voir ce qui occupe vos disques
+Exec=deep_search
+Icon=deep-search
+Terminal=false
+Categories=Utility;System;FileTools;
+Keywords=search;find;files;disk;space;treemap;
+StartupWMClass=DeepSearch

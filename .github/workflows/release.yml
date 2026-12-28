@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so that the program runs on older distributions too.
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: windows-latest, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked --bins
+          dir="deep-search-${GITHUB_REF_NAME}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp target/release/deep_search target/release/dsq LICENSE README.md "$dir"
+          cp packaging/linux/deep-search.desktop packaging/linux/install.sh assets/icon.png "$dir"
+          cp -r assets/fonts/*.txt "$dir"
+          chmod +x "$dir/install.sh"
+          tar czf "$dir.tar.gz" "$dir"
+
+      # The C runtime is linked in: nothing to install next to the program.
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked --bins
+          dir="deep-search-${GITHUB_REF_NAME}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp target/release/deep_search.exe target/release/dsq.exe LICENSE README.md assets/fonts/*.txt "$dir"
+          7z a "$dir.zip" "$dir"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            *.tar.gz
+            *.zip
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: files
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files && sha256sum * > SHA256SUMS.txt && cd ..
+          gh release create "$GITHUB_REF_NAME" files/* --title "Deep Search $GITHUB_REF_NAME" --notes-file docs/release-notes.md

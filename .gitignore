@@ -1,0 +1,7 @@
+/target/
+/dist/
+/captures/
+# Local tools and the retired Python version
+/.claude/
+/graphify-out/
+/legacy_python/

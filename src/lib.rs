@@ -1,0 +1,5 @@
+//! Deep Search : recherche de fichiers instantanée et tolérante, pour Windows et Linux.
+
+pub mod engine;
+pub mod platform;
+pub mod ui;

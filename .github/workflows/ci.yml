@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # A software Vulkan driver renders the interface tests; the fonts cover every script they use.
+      - name: Install the graphics driver and fonts
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 fontconfig dbus \
+            xvfb imagemagick libgl1 libx11-xcb1 libgl1-mesa-dri libglx-mesa0 libegl1 \
+            libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 \
+            fonts-dejavu-core fonts-noto-core fonts-noto-cjk fonts-symbola
+
+      - name: Update Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustc --version
+
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build
+        run: cargo test --locked --no-run
+
+      # Saved before the tests: a failing one does not cost a full build next time.
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Engine and system tests
+        run: cargo test --locked --lib --bins --test pdf
+
+      # Rendering needs a GPU driver, which the Windows runners do not have.
+      - name: Interface tests
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          DEEPSEARCH_CAPTURE: captures
+        run: cargo test --locked --test ui
+
+      # What the tests replace with stand-ins: the desktop's Trash, a whole disk, a real window.
+      - name: Try the real thing
+        if: runner.os == 'Linux' && !cancelled()
+        env:
+          DEEPSEARCH_DATA_DIR: ${{ runner.temp }}/deep-search
+        run: |
+          cargo test --locked --lib a_small_file_goes_to_the_bin -- --ignored
+          grep -h '^Path=' ~/.local/share/Trash/info/*.trashinfo
+
+          # Built along with the tests.
+          target/debug/dsq --stats 2>&1 | tr '\r' '\n' | tail -4
+          target/debug/dsq --space / --limit 8
+          df -B1 --output=used,target /
+
+          mkdir -p captures
+          Xvfb :99 -screen 0 1280x800x24 &
+          export DISPLAY=:99
+          for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
+          target/debug/deep_search readme &
+          app=$!
+          sleep 20
+          import -window root captures/real-window.png
+          kill -0 $app || { cat "$DEEPSEARCH_DATA_DIR/journal.log" || true; exit 1; }
+          kill $app
+
+      - name: Keep the screenshots
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: captures
+          if-no-files-found: ignore
+          retention-days: 7
