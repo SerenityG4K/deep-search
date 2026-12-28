@@ -52,20 +52,23 @@ impl App {
             ui.add(egui::Label::new(galley).selectable(true));
 
             if flags & F_DECEPTIVE != 0 {
-                warning_box(ui, "Ce nom contient des caractères invisibles qui peuvent masquer sa vraie extension. Ne l'ouvrez que si vous en connaissez la provenance.", &pal);
+                warning_box(ui, t!(
+                    "Ce nom contient des caractères invisibles qui peuvent masquer sa vraie extension. Ne l'ouvrez que si vous en connaissez la provenance.",
+                    "This name contains invisible characters that can hide its real extension. Open it only if you know where it comes from."
+                ), &pal);
             }
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                if action_button(ui, Some(icons::OPEN), "Ouvrir", true, &pal).clicked() {
+                if action_button(ui, Some(icons::OPEN), t!("Ouvrir", "Open"), true, &pal).clicked() {
                     self.actions.push(Action::Open(slot));
                 }
-                let reveal = action_button(ui, Some(icons::FOLDER_OPEN), "Dossier", false, &pal);
-                if reveal.on_hover_text("Afficher dans le dossier (Ctrl+Entrée)").clicked() {
+                let reveal = action_button(ui, Some(icons::FOLDER_OPEN), t!("Dossier", "Folder"), false, &pal);
+                if reveal.on_hover_text(t!("Afficher dans le dossier (Ctrl+Entrée)", "Show in folder (Ctrl+Enter)")).clicked() {
                     self.actions.push(Action::ShellOn(slot, ShellAction::Reveal));
                 }
-                let copy = action_button(ui, Some(icons::COPY), "Copier", false, &pal);
-                if copy.on_hover_text("Copier le chemin (Ctrl+C)").clicked() {
+                let copy = action_button(ui, Some(icons::COPY), t!("Copier", "Copy"), false, &pal);
+                if copy.on_hover_text(t!("Copier le chemin (Ctrl+C)", "Copy the path (Ctrl+C)")).clicked() {
                     self.actions.push(Action::Copy(slot, CopyWhat::Path));
                 }
             });
@@ -75,22 +78,22 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 7.0;
                 let parent = path.parent().map_or_else(String::new, |p| display_safe(&p.to_string_lossy()));
                 if !parent.is_empty() {
-                    fact(ui, "Dans", &parent, &pal);
+                    fact(ui, t!("Dans", "In"), &parent, &pal);
                 }
                 if !size.is_empty() {
-                    fact(ui, "Taille", &size, &pal);
+                    fact(ui, t!("Taille", "Size"), &size, &pal);
                 }
                 if !date.is_empty() {
-                    fact(ui, "Modifié", &date, &pal);
+                    fact(ui, t!("Modifié", "Modified"), &date, &pal);
                 }
                 if flags & F_CLOUD != 0 {
-                    fact(ui, "Stockage", "En ligne, non téléchargé", &pal);
+                    fact(ui, t!("Stockage", "Storage"), t!("En ligne, non téléchargé", "Online, not downloaded"), &pal);
                 }
                 if flags & F_LINK != 0 {
-                    fact(ui, "Nature", "Lien vers un autre emplacement", &pal);
+                    fact(ui, t!("Nature", "Kind"), t!("Lien vers un autre emplacement", "Link to another location"), &pal);
                 }
                 if !reasons.is_empty() {
-                    let label = if fuzzy { "Approché" } else { "Pourquoi" };
+                    let label = if fuzzy { t!("Approché", "Similar") } else { t!("Pourquoi", "Why") };
                     fact(ui, label, &format::sentence(&reasons), &pal);
                 }
             });
@@ -115,7 +118,7 @@ impl App {
             PreviewView::Loading => {
                 let waited = self.preview_started.elapsed();
                 if waited >= PATIENCE {
-                    ui.colored_label(pal.muted, "Lecture de l'aperçu…");
+                    ui.colored_label(pal.muted, t!("Lecture de l'aperçu…", "Reading the preview…"));
                 } else {
                     ui.ctx().request_repaint_after(PATIENCE - waited);
                 }
@@ -142,7 +145,7 @@ impl App {
                     ui.add(egui::Label::new(text).truncate());
                 }
                 if *more {
-                    ui.colored_label(pal.muted, egui::RichText::new("et d'autres éléments…").size(13.5));
+                    ui.colored_label(pal.muted, egui::RichText::new(t!("et d'autres éléments…", "and more items…")).size(13.5));
                 }
             }
         }
@@ -172,17 +175,17 @@ impl App {
 /// Sans fichier choisi, le volet garde sa place et sert d'aide-mémoire.
 fn keyboard_card(ui: &mut Ui, pal: &Palette) {
     ui.spacing_mut().item_spacing.y = 10.0;
-    ui.label(title(20.0).into_text("Au clavier"));
+    ui.label(title(20.0).into_text(t!("Au clavier", "Keyboard")));
     ui.add_space(2.0);
     egui::Grid::new("aide-memoire").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
         for (keys, what) in [
-            ("↑ ↓", "parcourir les résultats"),
-            ("Entrée", "ouvrir"),
-            ("Ctrl+Entrée", "afficher dans le dossier"),
-            ("Ctrl+C", "copier le chemin"),
-            ("Échap", "effacer la recherche"),
-            ("Ctrl+P", "masquer ce volet"),
-            ("F1", "aide et syntaxe"),
+            ("↑ ↓", t!("parcourir les résultats", "move through the results")),
+            (ENTER.text(), t!("ouvrir", "open")),
+            (CTRL_ENTER.text(), t!("afficher dans le dossier", "show in folder")),
+            ("Ctrl+C", t!("copier le chemin", "copy the path")),
+            (ESCAPE.text(), t!("effacer la recherche", "clear the search")),
+            ("Ctrl+P", t!("masquer ce volet", "hide this pane")),
+            ("F1", t!("aide et syntaxe", "help and syntax")),
         ] {
             ui.horizontal(|ui| key_cap(ui, keys, pal));
             ui.colored_label(pal.muted, what);

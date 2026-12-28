@@ -8,6 +8,8 @@ Retrouvez n'importe quel fichier de vos disques en tapant ce dont vous vous souv
 
 Téléchargez la [dernière version](https://github.com/SerenityG4K/deep-search/releases/latest), décompressez-la et lancez `deep_search.exe`, ou `./deep_search` sous Linux. La première indexation se fait en arrière-plan et les résultats arrivent au fur et à mesure ; les démarrages suivants sont immédiats, et l'index rattrape aussitôt ce qui a changé entre-temps. Si vous fermez la fenêtre pendant la première lecture, elle se termine en arrière-plan, puis le programme s'arrête. Par défaut, seuls les disques internes sont indexés. Les lecteurs réseau et en ligne, comme Google Drive, s'activent en bas de la fenêtre.
 
+L'interface existe en français et en anglais. Elle suit la langue du système, et se change dans les réglages. La recherche comprend les deux langues à la fois, quel que soit votre choix.
+
 ### Exemples
 
 | Vous tapez | Vous obtenez |
@@ -45,7 +47,7 @@ Le bouton **Dans le texte** cherche tous les mots dans le contenu : texte, code,
 
 ### Voir ce qui occupe vos disques
 
-![La carte des disques](docs/images/map.png)
+![La carte des disques](docs/images/fr/map.png)
 
 Le bouton **Voir ce qui occupe vos disques**, ou `Ctrl+D`, dessine une carte de tout ce qui est indexé : plus un rectangle est grand, plus le fichier prend de place, et sa couleur est celle de son extension. Double-cliquez sur un dossier pour y entrer. À côté de la carte, trois listes donnent le contenu du dossier, ses plus gros fichiers et le poids de chaque extension.
 
@@ -88,7 +90,7 @@ Au-dessus, une barre montre comment les extensions se partagent la place, avec l
 
 ### En ligne de commande
 
-`dsq` donne les mêmes résultats dans un terminal et partage l'index de l'application :
+`dsq` donne les mêmes résultats dans un terminal, partage l'index de l'application et parle la même langue qu'elle :
 
 ```bash
 dsq "facture 2024" --limit 5
@@ -143,7 +145,6 @@ Les réglages permettent d'effacer l'historique et l'index à tout moment. L'ind
 
 ## Limites connues
 
-- L'interface est en français. La recherche, elle, comprend le français et l'anglais.
 - **Sous Linux**, les changements ne sont suivis en direct que dans vos dossiers, pas dans ceux du système ; l'index entier est relu à chaque démarrage. Cette version est testée automatiquement, mais n'a pas encore servi au quotidien.
 - La recherche dans le contenu lit les fichiers au moment de la requête : elle n'a pas d'index de texte. Sur un disque entier, elle prend du temps, mais les résultats arrivent au fil de l'eau et `Échap` l'arrête.
 - Les PDF scannés n'ont pas de texte à extraire, et les anciens formats `.doc`, `.xls` et `.ppt` ne sont pas lus.

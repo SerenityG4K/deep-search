@@ -21,23 +21,28 @@ impl App {
                 };
                 let room = ui.available_width();
                 if room >= 90.0 {
-                    hint(ui, "F1", "aide");
+                    hint(ui, "F1", t!("aide", "help"));
                 }
                 if self.space.open {
                     if room >= 420.0 {
                         let spot = self.space.spot.is_some();
-                        hint(ui, "Échap", if spot { "tout montrer" } else { "fermer" });
-                        hint(ui, "Retour arrière", "remonter");
+                        hint(ui, ESCAPE.text(), if spot { t!("tout montrer", "show all") } else { t!("fermer", "close") });
+                        hint(ui, BACKSPACE.text(), t!("remonter", "go up"));
                         let on_file = matches!(self.space.selected, Some(Item::File(_)));
                         let on_extension = spot && self.space.selected.is_none();
                         if self.space_removable() && room >= 620.0 {
-                            hint(ui, "Suppr", "Corbeille");
+                            hint(ui, DELETE.text(), t!("Corbeille", BIN));
                         }
-                        hint(ui, "Entrée", if on_extension { "chercher" } else if on_file { "ouvrir" } else { "entrer" });
+                        let enter = match () {
+                            _ if on_extension => t!("chercher", "search"),
+                            _ if on_file => t!("ouvrir", "open"),
+                            _ => t!("entrer", "go in"),
+                        };
+                        hint(ui, ENTER.text(), enter);
                     }
                 } else if self.selected.is_some() && room >= 330.0 {
-                    hint(ui, "Ctrl+Entrée", "dossier");
-                    hint(ui, "Entrée", "ouvrir");
+                    hint(ui, CTRL_ENTER.text(), t!("dossier", "folder"));
+                    hint(ui, ENTER.text(), t!("ouvrir", "open"));
                 }
             });
         });
@@ -56,29 +61,29 @@ impl App {
             .iter()
             .map(|r| match r.spec.kind {
                 RootKind::Drive(_) => r.spec.path.to_string_lossy().trim_end_matches('\\').to_owned(),
-                RootKind::Folder => format::shorten(&display_safe(&r.spec.label), 24),
+                RootKind::Folder => format::shorten(&display_safe(&r.spec.label()), 24),
             })
             .collect();
         // Au-delà de trois, la liste complète se lit dans le menu.
         let mut names_text = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         if names.len() > 3 {
-            names_text.push_str(&format!(" et {} autres", names.len() - 3));
+            names_text.push_str(&tf!(" et {} autres", " and {} more", names.len() - 3));
         }
         let starting = !self.engine.roots_ready();
         // Rien à lire et rien en réserve : le dire, plutôt que d'annoncer « 0 élément ».
         let missing = !active.is_empty() && active.iter().all(|r| !r.spec.ready && r.entries == 0);
         let text = if starting {
-            "Démarrage…".to_owned()
+            t!("Démarrage…", "Starting…").to_owned()
         } else if active.is_empty() {
-            "Aucun lecteur activé".to_owned()
+            t!("Aucun lecteur activé", "No drive turned on").to_owned()
         } else if missing {
-            format!("{names_text} : non disponible")
+            tf!("{names_text} : non disponible", "{names_text}: not available")
         } else if scanning {
-            format!("{names_text} : lecture en cours, {} éléments", compact_count(seen))
+            tf!("{names_text} : lecture en cours, {} éléments", "{names_text}: reading, {} items", compact_count(seen))
         } else if refreshing {
-            format!("{names_text} : {} éléments, mise à jour en cours", compact_count(entries))
+            tf!("{names_text} : {} éléments, mise à jour en cours", "{names_text}: {} items, updating", compact_count(entries))
         } else {
-            format!("{names_text} : {}", plural_compact(entries))
+            tf!("{names_text} : {}", "{names_text}: {}", plural_compact(entries))
         };
         let dot = match () {
             _ if missing || (active.is_empty() && !starting) => pal.danger,
@@ -87,8 +92,8 @@ impl App {
         };
         let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), body(13.0), pal.text));
         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, 26.0), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Lecteurs et dossiers : {text}")));
-        let resp = resp.on_hover_text("Choisir les lecteurs et dossiers indexés").on_hover_cursor(CursorIcon::PointingHand);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tf!("Lecteurs et dossiers : {text}", "Drives and folders: {text}")));
+        let resp = resp.on_hover_text(t!("Choisir les lecteurs et dossiers indexés", "Choose the drives and folders to index")).on_hover_cursor(CursorIcon::PointingHand);
         if resp.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::same(7), pal.hover);
         }
@@ -113,7 +118,7 @@ impl App {
             .show(|ui| {
                 ui.set_width(width);
                 ui.set_max_height(screen.height() - 120.0);
-                ui.label(title(18.0).into_text("Lecteurs et dossiers indexés"));
+                ui.label(title(18.0).into_text(t!("Lecteurs et dossiers indexés", "Indexed drives and folders")));
                 ui.add_space(6.0);
                 let roots = self.roots.clone();
                 ScrollArea::vertical().max_height((screen.height() - 210.0).max(90.0)).show(ui, |ui| {
@@ -123,7 +128,7 @@ impl App {
                     }
                 });
                 ui.add_space(8.0);
-                if action_button(ui, Some(icons::PLUS), "Ajouter un dossier", false, &pal).clicked() {
+                if action_button(ui, Some(icons::PLUS), t!("Ajouter un dossier", "Add a folder"), false, &pal).clicked() {
                     self.actions.push(Action::PickFolderToIndex);
                 }
             });
@@ -133,17 +138,23 @@ impl App {
         let pal = self.pal;
         let available = r.spec.ready;
         let state = if !available {
-            if r.entries > 0 { "non disponible, index conservé".to_owned() } else { "non disponible".to_owned() }
+            let state = if r.entries > 0 {
+                t!("non disponible, index conservé", "not available, index kept")
+            } else {
+                t!("non disponible", "not available")
+            };
+            state.to_owned()
         } else if !r.enabled {
-            if r.spec.cloud { "en ligne, désactivé par défaut".to_owned() } else { "désactivé".to_owned() }
+            let state = if r.spec.cloud { t!("en ligne, désactivé par défaut", "online, off by default") } else { t!("désactivé", "off") };
+            state.to_owned()
         } else if r.covered {
-            "déjà couvert".to_owned()
+            t!("déjà couvert", "already covered").to_owned()
         } else {
             match r.phase {
-                RootPhase::Idle | RootPhase::Loading => "chargement…".to_owned(),
-                RootPhase::CatchingUp => format!("{}, vérification", plural_compact(r.entries)),
-                RootPhase::Scanning { refreshing: false } => format!("{} vus", compact_count(r.scanned)),
-                RootPhase::Scanning { refreshing: true } => format!("{}, mise à jour", plural_compact(r.entries)),
+                RootPhase::Idle | RootPhase::Loading => t!("chargement…", "loading…").to_owned(),
+                RootPhase::CatchingUp => tf!("{}, vérification", "{}, checking", plural_compact(r.entries)),
+                RootPhase::Scanning { refreshing: false } => tf!("{} vus", "{} seen", compact_count(r.scanned)),
+                RootPhase::Scanning { refreshing: true } => tf!("{}, mise à jour", "{}, updating", plural_compact(r.entries)),
                 RootPhase::Ready => plural_compact(r.entries),
             }
         };
@@ -153,7 +164,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if r.spec.kind == RootKind::Folder
-                    && icon_button(ui, icons::TRASH, "Retirer ce dossier de l'index", false, &pal).clicked()
+                    && icon_button(ui, icons::TRASH, t!("Retirer ce dossier de l'index", "Remove this folder from the index"), false, &pal).clicked()
                 {
                     self.actions.push(Action::RemoveFolder(r.spec.path.clone()));
                 }
@@ -161,14 +172,17 @@ impl App {
                     && r.phase == RootPhase::Ready
                     && !r.covered
                     && available
-                    && icon_button(ui, icons::REFRESH, "Tout relire maintenant", false, &pal).clicked()
+                    && icon_button(ui, icons::REFRESH, t!("Tout relire maintenant", "Read everything again now"), false, &pal).clicked()
                 {
                     self.actions.push(Action::Rescan(r.spec.path.clone()));
                 }
                 if r.denied > 0 {
-                    let samples = r.denied_samples.iter().take(12).cloned().collect::<Vec<_>>().join("\n");
-                    let (one, many) = ("dossier protégé n'a pas pu être lu", "dossiers protégés n'ont pas pu être lus");
-                    let tip = format!("{}.\n{samples}", plural(r.denied, one, many));
+                    let samples = r.denied_samples.iter().take(12).map(|x| x.text()).collect::<Vec<_>>().join("\n");
+                    let unread = Noun(
+                        Both("dossier protégé n'a pas pu être lu", "protected folder could not be read"),
+                        Both("dossiers protégés n'ont pas pu être lus", "protected folders could not be read"),
+                    );
+                    let tip = format!("{}.\n{samples}", plural(r.denied, unread));
                     icon_label(ui, icons::INFO, 16.0, pal.muted).on_hover_text(tip.trim_end());
                 }
                 ui.colored_label(pal.muted, egui::RichText::new(state).size(13.0));
@@ -182,7 +196,7 @@ impl App {
                         icons::DRIVE
                     };
                     let mut on = r.enabled;
-                    let label = display_safe(&r.spec.label);
+                    let label = display_safe(&r.spec.label());
                     let room = ui.available_width() - 60.0;
                     let short = ui.fonts_mut(|f| elide_middle(f, &label, &[], &body(14.0), room, 0.4)).0;
                     // Une racine absente reste décochable : on peut vouloir l'oublier.
@@ -195,9 +209,11 @@ impl App {
             });
         });
         if r.spec.cloud && r.enabled {
-            ui.add(egui::Label::new(
-                egui::RichText::new("Seuls les noms sont indexés : le contenu n'est jamais téléchargé.").size(12.5).color(pal.muted),
-            ).wrap());
+            let text = t!(
+                "Seuls les noms sont indexés : le contenu n'est jamais téléchargé.",
+                "Only names are indexed: the contents are never downloaded."
+            );
+            ui.add(egui::Label::new(egui::RichText::new(text).size(12.5).color(pal.muted)).wrap());
         }
     }
 
@@ -238,9 +254,9 @@ impl App {
 
 fn plural_compact(n: u64) -> String {
     match n {
-        0..10_000 => plural(n, "élément", "éléments"),
+        0..10_000 => plural(n, Noun(Both("élément", "item"), Both("éléments", "items"))),
         // « 3,8 M d'éléments », mais « 694 k éléments ».
-        10_000..1_000_000 => format!("{} éléments", compact_count(n)),
-        _ => format!("{} d'éléments", compact_count(n)),
+        10_000..1_000_000 => tf!("{} éléments", "{} items", compact_count(n)),
+        _ => tf!("{} d'éléments", "{} items", compact_count(n)),
     }
 }

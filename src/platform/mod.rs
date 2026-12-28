@@ -22,9 +22,12 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::lang;
+use crate::{t, tf};
+
 pub use self::system::{
-    CAN_OPEN_WITH, FILE_MANAGER, SYSTEM, Volume, animations_enabled, create_private, create_private_dir, index_wide, is_dangerous_type, list_dir, list_drives, lower_thread_priority,
-    native_path, native_text, open_for_reading, path_key, shell_action, stat_entry, style_title_bar, user_folders, volume_space,
+    BIN, CAN_OPEN_WITH, FILE_MANAGER, SYSTEM, Volume, animations_enabled, create_private, create_private_dir, index_wide, is_dangerous_type, list_dir, list_drives, lower_thread_priority,
+    native_path, native_text, open_for_reading, path_key, shell_action, speaks_french, stat_entry, style_title_bar, user_folders, volume_space,
 };
 
 #[cfg(test)]
@@ -35,9 +38,11 @@ pub(crate) use self::system::exact_path;
 pub const CLOUD_ONLY_ATTRS: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 
 /// Refuse d'ouvrir comme un dossier ce qui n'en est plus un.
-fn check_folder(path: &Path) -> Result<(), String> {
+fn check_folder(path: &Path) -> Result<(), ShellError> {
     match std::fs::metadata(path) {
-        Ok(m) if !m.is_dir() => Err("Ce n'est plus un dossier. Relancez la recherche.".to_owned()),
+        Ok(m) if !m.is_dir() => Err(ShellError::Failed(
+            t!("Ce n'est plus un dossier. Relancez la recherche.", "This is no longer a folder. Search again.").to_owned(),
+        )),
         _ => Ok(()),
     }
 }
@@ -223,7 +228,7 @@ pub fn run_isolated(
 /// Action sur un fichier, confiée au système.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellAction {
-    /// Échoue avec `NEEDS_CONSENT` si le fichier se révèle être un programme.
+    /// Échoue avec `ShellError::NeedsConsent` si le fichier se révèle être un programme.
     Open,
     /// Ouvrir malgré l'avertissement.
     OpenAnyway,
@@ -236,8 +241,21 @@ pub enum ShellAction {
     ShowBin,
 }
 
-/// Seul le contenu a trahi un programme : c'est à l'utilisateur de décider.
-pub const NEEDS_CONSENT: &str = "Ce fichier peut lancer un programme.";
+/// Pourquoi une action n'a pas abouti.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellError {
+    /// Seul le contenu a trahi un programme : c'est à l'utilisateur de décider.
+    NeedsConsent,
+    /// Il n'est plus à cet emplacement.
+    Missing,
+    Failed(String),
+}
+
+/// Séparateur d'un CSV : celui qu'attend le tableur, d'après les réglages régionaux.
+pub fn csv_separator() -> char {
+    let usual = if lang::is_french() { ';' } else { ',' };
+    system::list_separator().filter(|c| matches!(c, ';' | ',')).unwrap_or(usual)
+}
 
 /// Façon de supprimer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,29 +283,53 @@ fn is_vital(path: &Path) -> bool {
     path.parent().is_none() || system::vital_folders().into_iter().chain(own).any(|p| folded(&p).starts_with(&wanted))
 }
 
+/// Un dossier n'a été vidé qu'en partie.
+fn left_behind() -> &'static str {
+    t!(
+        "Une partie de ce dossier n'a pas pu être supprimée. Actualisez avec F5 pour voir ce qui reste.",
+        "Part of this folder could not be deleted. Refresh with F5 to see what is left."
+    )
+}
+
+fn refused(why: &str) -> RemoveError {
+    RemoveError::Failed(why.to_owned())
+}
+
 /// Supprime un fichier, ou un dossier avec tout ce qu'il contient. Bloquant : à lancer hors du
 /// fil d'interface. `is_dir` : ce que l'on croit supprimer ; s'il a été remplacé, rien n'est fait.
 /// Renvoie ce qui s'est vraiment passé.
 pub fn remove(how: Removal, path: &Path, is_dir: bool) -> Result<Removal, RemoveError> {
     // Un chemin relatif échapperait à la Corbeille.
     if !path.is_absolute() || is_vital(path) {
-        return Err(RemoveError::Failed(format!("{SYSTEM} ou votre session ont besoin de ce dossier. Il n'a pas été supprimé.")));
+        return Err(RemoveError::Failed(tf!(
+            "{SYSTEM} ou votre session ont besoin de ce dossier. Il n'a pas été supprimé.",
+            "{SYSTEM} or your session needs this folder. It was not deleted."
+        )));
     }
     // Le parcours ne suit aucun lien : s'il y en a un sur ce chemin, un dossier a été remplacé
     // depuis, et l'élément qu'on y trouverait n'est pas celui qui est affiché.
     let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     if path.ancestors().skip(1).any(is_link) {
-        return Err(RemoveError::Failed("Un dossier de ce chemin mène ailleurs. Supprimez l'élément depuis son vrai emplacement.".to_owned()));
+        return Err(refused(t!(
+            "Un dossier de ce chemin mène ailleurs. Supprimez l'élément depuis son vrai emplacement.",
+            "A folder on this path leads elsewhere. Delete the item from its real location."
+        )));
     }
     let mut found = None;
     stat_entry(path, |raw| found = Some((raw.is_dir, raw.is_link, raw.size))).map_err(|e| system::removal_failure(&e))?;
     let (dir_now, is_link, size) = found.ok_or(RemoveError::Missing)?;
     if dir_now != is_dir {
-        return Err(RemoveError::Failed("Cet élément a changé depuis. Actualisez avec F5 avant de le supprimer.".to_owned()));
+        return Err(refused(t!(
+            "Cet élément a changé depuis. Actualisez avec F5 avant de le supprimer.",
+            "This item has changed since. Refresh with F5 before deleting it."
+        )));
     }
     // Il partirait avec tout son contenu, qui n'est ni montré ni compté ici.
     if is_dir && !is_link && system::holds_volume(path) {
-        return Err(RemoveError::Failed("Un autre volume est monté dans ce dossier. Éjectez-le d'abord.".to_owned()));
+        return Err(refused(t!(
+            "Un autre volume est monté dans ce dossier. Éjectez-le d'abord.",
+            "Another volume is mounted in this folder. Eject it first."
+        )));
     }
     match how {
         Removal::Recycle => system::recycle(path, is_dir && !is_link, size),

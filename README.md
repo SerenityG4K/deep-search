@@ -6,7 +6,7 @@ Find any file on your disks by typing what you remember of it, even roughly, the
 
 ![The disk map: every file is a rectangle sized by the space it takes and colored by extension](docs/images/map.png)
 
-> **The interface is in French for now.** Searches understand both French and English, and you can switch languages mid-query. This page gives the French label wherever you need one.
+The interface is in English and French. It follows the language of your system, and you can change it in the settings. Searches understand both languages at once, whichever you choose.
 
 ## Get started
 
@@ -28,7 +28,8 @@ On Linux, `./install.sh` adds Deep Search to your applications menu, for your us
 | `gs` | initials: `gui_search.py` |
 | `invoice` | synonyms in both languages: `facture` |
 | `pdf last week` | the type and the period, real PDFs first |
-| `photos de 2023 de plus de 5 mo` | type, year and size |
+| `photos from 2023 over 5 mb` | type, year and size |
+| `most recent videos`, `big files` | an order, or a rough size |
 | `report in documents` | a personal folder, even if you moved it |
 
 Labels under the search box show what was understood. Click one to undo it.
@@ -52,13 +53,13 @@ Labels under the search box show what was understood. Click one to undo it.
 | `content:"some words"` | inside the text of files |
 | `sort:size` | sort by date, size, name or relevance |
 
-The **Dans le texte** button looks for your words inside files: text, code, Word, Excel, PowerPoint, OpenDocument, EPUB and PDF. The **Exact** button takes each word literally, with no synonyms or corrections.
+The **Inside files** button looks for your words inside files: text, code, Word, Excel, PowerPoint, OpenDocument, EPUB and PDF. The **Exact** button takes each word literally, with no synonyms or corrections.
 
 ## See what fills your disks
 
 Press `Ctrl+D` to draw a map of everything indexed. The bigger a rectangle, the more room the file takes. Its color is that of its extension, and stays the same in every folder. Double-click a folder to go in, press `Backspace` to go back up.
 
-Next to the map, three lists show the contents of the folder (**Contenu**), its largest files (**Plus gros fichiers**) and the weight of each extension (**Extensions**). The bar at the top shares out the space between extensions: click one to make it stand out on the map.
+Next to the map, three lists show the contents of the folder (**Contents**), the **Largest files** below it, and the weight of each extension (**Extensions**). The bar at the top shares out the space between extensions: click one to make it stand out on the map.
 
 Sizes are the **space really used on disk**. Compressed and sparse files count for what they take, files that only exist online count for nothing, and a file with several names counts once.
 
@@ -95,7 +96,7 @@ Press `Delete` to move the selected item to the Recycle Bin (the Trash on Linux)
 
 ## Command line
 
-`dsq` gives the same results in a terminal and shares the application's index. Its output is in French.
+`dsq` gives the same results in a terminal and shares the application's index. It speaks the language chosen in the application.
 
 ```bash
 dsq "invoice 2024" --limit 5
@@ -135,7 +136,7 @@ An index of 4 million entries uses about 550 MB of memory.
 
 ## Known limits
 
-- The interface is only available in French.
+- Dates written with slashes are read day first, as in `15/03/2024`. `2024-03-15` and `march 15 2024` always work.
 - Searching inside files reads them on the spot: there is no text index. On a whole disk it takes a while, but results arrive as they are found.
 - Scanned PDFs have no text to read, and the old `.doc`, `.xls` and `.ppt` formats are not supported.
 - **On Windows**, changes made while the program was closed come from the NTFS journal. On other formats, such as exFAT, the disk is read again in the background.

@@ -18,6 +18,7 @@ use super::lexicon::Kind;
 use super::search::Snapshot;
 use super::text::fold;
 use crate::platform::{index_text, path_key, same_path};
+use crate::t;
 
 /// Grandes familles de la carte : assez peu pour que leurs couleurs restent distinctes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,12 +53,12 @@ impl Family {
 
     pub fn label(self) -> &'static str {
         match self {
-            Family::Media => "Vidéos et sons",
-            Family::Images => "Images",
-            Family::Documents => "Documents",
-            Family::Archives => "Archives",
-            Family::Programs => "Programmes et jeux",
-            Family::Other => "Autres fichiers",
+            Family::Media => t!("Vidéos et sons", "Videos and sounds"),
+            Family::Images => t!("Images", "Images"),
+            Family::Documents => t!("Documents", "Documents"),
+            Family::Archives => t!("Archives", "Archives"),
+            Family::Programs => t!("Programmes et jeux", "Programs and games"),
+            Family::Other => t!("Autres fichiers", "Other files"),
         }
     }
 }

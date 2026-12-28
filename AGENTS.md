@@ -5,10 +5,11 @@
 **Core functionality:**
 *   **Instant search** over millions of entries, through an index persisted in `%LOCALAPPDATA%\DeepSearch` (`~/.local/share/deep-search` on Linux), brought up to date at startup from the NTFS change journal (`engine/catchup.rs`; a full walk on Linux, which has no such journal), then kept current with live filesystem events (`engine/watch.rs`).
 *   **Tolerant matching**: exact, prefix, word, substring, plural, French/English synonyms, acronyms, then typos (keyboard-aware), phonetics and scattered letters.
-*   **Natural queries** in French and English (`pdf de la semaine dernière`), plus explicit syntax (`ext:`, `size:`, `date:`, `dans:`, `contenu:`, `re:`).
+*   **Natural queries** in French and English (`pdf de la semaine dernière`, `pdf from last week`), plus explicit syntax (`ext:`, `size:`, `date:`, `dans:`, `contenu:`, `re:`).
 *   **Disk space view** (`Ctrl+D`): nested treemap plus lists, computed from the same index (`engine/space.rs`, `ui/treemap.rs`, `ui/space.rs`, `ui/app/space.rs`, `ui/app/space_map.rs`; `dsq --espace` in the CLI).
 *   **Removal from the space view** (`ui/app/removal.rs`): to the Recycle Bin, or for good after a confirmation.
 *   **Content search** in text, Office, OpenDocument, EPUB and PDF files.
+*   **Two interface languages** (`src/lang.rs`), French and English: the system's by default, or the one chosen in the settings.
 
 # Workflow & Operational Gotchas
 
@@ -19,12 +20,14 @@
 
 4.  **Window code:** `src/ui/app.rs` holds state, events and actions; each part of the window is drawn in `src/ui/app/` (`header`, `list`, `detail`, `status`, `dialogs`, `space`, `space_map`, `removal`).
 5.  **Two systems:** `src/platform/mod.rs` holds what is shared, `windows.rs` and `linux.rs` the rest, with the same functions. After any change there, run `cargo check --target x86_64-unknown-linux-gnu --all-targets` (it works from Windows). CI runs every test on Linux, and all but the interface tests on Windows.
+6.  **Displayed text:** write both languages on the spot, French first: `t!("Ouvrir", "Open")`, `tf!("dans {name}", "in {name}")` for a composed text, `Both` and `Noun` in tables. Both versions must sound natural, so reorder words or change the sentence when needed. Numbers, sizes, dates and plurals go through `ui/format.rs`, `format_size` and `Noun::agreed`, which follow the language.
 
 ## 🧪 Testing & Verification
 *   `cargo test` runs everything: unit tests per module, `tests/ui.rs` and `tests/pdf.rs`.
 *   `tests/ui.rs` drives the real `App` offscreen (`egui_kittest` + wgpu) with a real engine on a temporary tree. Set `DEEPSEARCH_CAPTURE=<dir>` to save PNG captures, and look at them after any UI change: layout bugs do not fail logic tests.
 *   **GPU tests are serialized** by a mutex in `tests/ui.rs`: creating wgpu devices in parallel crashes the driver with an access violation, even without our code.
-*   Test trees for the UI live in `CARGO_TARGET_TMPDIR`, not `%TEMP%`: the engine ranks `%TEMP%` as noise, so it would not feed the vocabulary or be read by content search. For the same reason, never point `CARGO_TARGET_DIR` inside `%TEMP%`.
+*   Test trees for the UI live in `CARGO_TARGET_TMPDIR`, not `%TEMP%`: the engine ranks `%TEMP%` as noise, so it would not feed the vocabulary or be read by content search. For the same reason, never point `CARGO_TARGET_DIR` inside `%TEMP%`. `DEEPSEARCH_TEST_DIR` moves them, for screenshots whose paths say nothing about the computer.
+*   **The language is global to the process.** Unit tests run in French, and use `lang::within(Lang::English, || …)` for the other. Interface tests choose theirs with `french()` or `english()` settings, never `Settings::default()`, which follows the machine. `assert_english` fails on any French left on screen: call it on every new screen.
 *   `dsq --stats` and `dsq --bench` measure on the real disks. Always check accuracy against an independent count, not only speed. `cargo run --release --example verify_index` compares the caught-up index with the real disk; run it after any change to `catchup.rs` or `walker.rs`.
 *   `the_shortcut_never_loses_nor_adds_a_result` compares the block prefilter of `search.rs` with an exhaustive evaluation: extend its queries when adding a kind of match.
 *   Each test must assert `panic_count() == 0` when it can: `App::ui` catches drawing panics, which would otherwise hide bugs.
@@ -61,4 +64,4 @@
 *   Query parsing must never panic: `tests` in `engine/query.rs` hold a hostile-input list, extend it with new syntax.
 *   Ambiguous words stay **soft**: `photos` means images *or* names containing "photos". Only unambiguous phrases (`hier`) become hard filters, and each one must offer an undo through `ReadingAction`. When the whole query only describes files (`pdf de la semaine dernière`), files of that type rank first (`describes`); sorted by date or size (`dernières photos`), only they are listed (`only_types`).
 *   Rankings are tuned on real data. Run real queries with `dsq` after changing weights in `engine/search.rs` or `lexicon::location_prior`.
-*   **Design rule:** the marker yellow is reserved for what the user found and for the primary action. Colors are tokens in `src/ui/theme.rs` (`NIGHT`, `DAY`), whose test enforces WCAG contrast in both themes. What the user types and titles are set in Sitka (`theme::title`), everything else in Atkinson Hyperlegible. Draw icons with `widgets::icon_at`, which centers their ink: centering by line height drifts at fractional scales. Check captures at 100 % and 150 %. Interface text is French, in sentence case.
+*   **Design rule:** the marker yellow is reserved for what the user found and for the primary action. Colors are tokens in `src/ui/theme.rs` (`NIGHT`, `DAY`), whose test enforces WCAG contrast in both themes. What the user types and titles are set in Sitka (`theme::title`), everything else in Atkinson Hyperlegible. Draw icons with `widgets::icon_at`, which centers their ink: centering by line height drifts at fractional scales. Check captures at 100 % and 150 %, and in both languages. Interface text is in sentence case.

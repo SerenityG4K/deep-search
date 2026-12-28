@@ -3,8 +3,9 @@
 
 use super::space_map::{Motion, Painted};
 use super::*;
+use crate::lang;
 use crate::engine::space::{EVERYTHING, Extension, Item, NodeId, SpaceTree};
-use super::removal::Gone;
+use super::removal::{Gone, to_bin};
 use crate::platform::{CAN_OPEN_WITH, FILE_MANAGER, Removal, VolumeSpace, index_text};
 use crate::ui::space::{Answer, Folder, SpaceJob, SpaceView, SpaceWorker};
 
@@ -249,7 +250,7 @@ pub(super) fn about(folder: &Folder, item: Item) -> About {
 /// « C: » plutôt que « C:\ », et un dossier ajouté par son seul nom.
 pub(super) fn place_name(tree: &SpaceTree, id: NodeId) -> String {
     if id == EVERYTHING {
-        return "Tous les emplacements".to_owned();
+        return t!("Tous les emplacements", "All locations").to_owned();
     }
     let path = tree.path(id);
     let name = path.file_name().map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
@@ -257,17 +258,17 @@ pub(super) fn place_name(tree: &SpaceTree, id: NodeId) -> String {
     display_safe(name.trim_end_matches('\\'))
 }
 
-/// Part d'un tout, en français : « 12 % », « 3,4 % ».
+/// Part d'un tout : « 12 % », « 3,4 % », ou « 3.4% » en anglais.
 pub(super) fn share(part: u64, whole: u64) -> String {
     if whole == 0 {
         return String::new();
     }
     let percent = part as f64 * 100.0 / whole as f64;
     match percent {
-        p if p <= 0.0 => "0\u{202F}%".to_owned(),
-        p if p < 0.1 => "<\u{202F}0,1\u{202F}%".to_owned(),
-        p if p < 10.0 => format!("{p:.1}\u{202F}%").replace('.', ","),
-        p => format!("{p:.0}\u{202F}%"),
+        p if p <= 0.0 => format::percent("0"),
+        p if p < 0.1 => format::percent(t!("<\u{202F}0,1", "<0.1")),
+        p if p < 10.0 => format::percent(&lang::decimal(format!("{p:.1}"))),
+        p => format::percent(&format!("{p:.0}")),
     }
 }
 
@@ -458,9 +459,9 @@ impl App {
                 let Some(folder) = self.space.current() else { return };
                 let place = match folder.node {
                     EVERYTHING => String::new(),
-                    id => format!(" dans:\"{}\"", folder.tree.path(id).to_string_lossy()),
+                    id => tf!(" dans:\"{}\"", " in:\"{}\"", folder.tree.path(id).to_string_lossy()),
                 };
-                self.set_query(format!("ext:{}{place} sort:taille", ext.text()));
+                self.set_query(tf!("ext:{}{place} sort:taille", "ext:{}{place} sort:size", ext.text()));
             }
             SpaceAction::Up => {
                 let Some(folder) = self.space.current() else { return };
@@ -490,7 +491,7 @@ impl App {
             SpaceAction::Activate(Item::File(_)) | SpaceAction::Shell(_, ShellAction::Open | ShellAction::OpenAnyway | ShellAction::OpenFolder | ShellAction::OpenWith | ShellAction::Reveal)
                 if self.chosen_is_gone(&action) =>
             {
-                self.toast("Cet élément a été supprimé.".to_owned(), true);
+                self.notify(t!("Cet élément a été supprimé.", "This item was deleted."), true);
             }
             SpaceAction::Activate(item) => {
                 let Some(folder) = self.space.current() else { return };
@@ -518,7 +519,7 @@ impl App {
                 let a = about(&folder, item);
                 let place = if a.is_dir { Some(a.path.as_path()) } else { a.path.parent() };
                 if let Some(place) = place {
-                    self.set_query(format!("dans:\"{}\" ", place.to_string_lossy()));
+                    self.set_query(tf!("dans:\"{}\" ", "in:\"{}\" ", place.to_string_lossy()));
                 }
             }
         }
@@ -693,12 +694,12 @@ impl App {
             if chain.len() > 1 {
                 let slot = Rect::from_center_size(pos2(gutter.left() + 11.0, gutter.center().y), egui::Vec2::splat(32.0));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot));
-                if icon_button(&mut child, icons::UP, "Dossier parent (Retour arrière)", false, &pal).clicked() {
+                if icon_button(&mut child, icons::UP, t!("Dossier parent (Retour arrière)", "Parent folder (Backspace)"), false, &pal).clicked() {
                     self.actions.push(Action::Space(SpaceAction::Up));
                 }
             }
             let Some(folder) = folder else {
-                ui.label(title(20.0).into_text("Espace occupé"));
+                ui.label(title(20.0).into_text(t!("Espace occupé", "Used space")));
                 return;
             };
             let font = title(20.0);
@@ -741,7 +742,7 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icon_button(ui, icons::REFRESH, "Actualiser (F5)", false, &pal).clicked() {
+                if icon_button(ui, icons::REFRESH, t!("Actualiser (F5)", "Refresh (F5)"), false, &pal).clicked() {
                     self.actions.push(Action::Space(SpaceAction::Refresh));
                 }
             });
@@ -782,11 +783,11 @@ impl App {
     fn unsettled(&self) -> Option<&'static str> {
         let is = |test: fn(&RootView) -> bool| self.roots.iter().any(|r| r.enabled && !r.covered && test(r));
         if is(is_unread) {
-            Some("Lecture en cours, les tailles vont encore augmenter")
+            Some(t!("Lecture en cours, les tailles vont encore augmenter", "Still reading, sizes will keep growing"))
         } else if is(|r| !r.measured && r.spec.ready) {
-            Some("Tailles estimées, la mesure exacte est en cours")
+            Some(t!("Tailles estimées, la mesure exacte est en cours", "Estimated sizes, exact ones are being measured"))
         } else if is(|r| matches!(r.phase, RootPhase::CatchingUp | RootPhase::Scanning { .. })) {
-            Some("Mise à jour en cours")
+            Some(t!("Mise à jour en cours", "Updating"))
         } else {
             None
         }
@@ -800,38 +801,41 @@ impl App {
             let Some(folder) = folder else {
                 let slow = self.space.asked_at.elapsed() > Duration::from_millis(300);
                 let text = match () {
-                    _ if self.space.failed => "Le calcul n'a pas abouti. Appuyez sur F5 pour réessayer.",
-                    _ if slow => "Calcul de la place occupée…",
+                    _ if self.space.failed => t!("Le calcul n'a pas abouti. Appuyez sur F5 pour réessayer.", "The calculation failed. Press F5 to try again."),
+                    _ if slow => t!("Calcul de la place occupée…", "Working out the used space…"),
                     _ => "",
                 };
                 ui.colored_label(if self.space.failed { pal.danger } else { pal.muted }, text);
                 return;
             };
             let total = folder.tree.total(folder.node);
-            let online_label = "Avec les fichiers en ligne";
+            let online_label = t!("Avec les fichiers en ligne", "With online files");
             let toggle_width = if total.online > 0 { 200.0 } else { 0.0 };
             let width = (ui.available_width() - toggle_width).max(160.0);
             ui.allocate_ui_with_layout(vec2(width, 26.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
                 ui.label(strong(15.0).into_text(format_size(total.size(folder.with_online))));
-                ui.colored_label(pal.muted, format!("dans {}", plural(total.files, "fichier", "fichiers")));
+                ui.colored_label(pal.muted, tf!("dans {}", "in {}", plural(total.files, FILES)));
                 if let Some((text, help)) = self.space.gone.summary() {
                     ui.add_space(12.0);
                     ui.colored_label(pal.gone, text).on_hover_text(help);
                 }
                 if let Some(volume) = self.volume_of(&folder) {
                     ui.add_space(12.0);
-                    ui.colored_label(pal.muted, format!("{} libres sur {}", format_size(volume.free), format_size(volume.total)));
+                    ui.colored_label(pal.muted, tf!("{} libres sur {}", "{} free of {}", format_size(volume.free), format_size(volume.total)));
                 }
                 if total.online > 0 {
                     let text = if folder.with_online {
-                        format!("dont {} en ligne seulement", format_size(total.online))
+                        tf!("dont {} en ligne seulement", "including {} only online", format_size(total.online))
                     } else {
-                        format!("{} de plus en ligne seulement", format_size(total.online))
+                        tf!("{} de plus en ligne seulement", "{} more only online", format_size(total.online))
                     };
                     ui.add_space(12.0);
-                    ui.colored_label(pal.muted, text).on_hover_text("Ces fichiers sont dans le nuage et ne prennent pas de place sur ce disque.");
+                    ui.colored_label(pal.muted, text).on_hover_text(t!(
+                        "Ces fichiers sont dans le nuage et ne prennent pas de place sur ce disque.",
+                        "These files are in the cloud and take no space on this disk."
+                    ));
                 }
                 if let Some(text) = self.unsettled() {
                     ui.add_space(12.0);
@@ -891,14 +895,14 @@ impl App {
                     }
                     (extension_name(ext), "")
                 }
-                Sliced::Rest(count) => (plural(count as u64, "autre extension", "autres extensions"), ""),
-                Sliced::Hidden => ("Hors de portée".to_owned(), HIDDEN_HELP),
-                Sliced::Free => ("Libre".to_owned(), ""),
+                Sliced::Rest(count) => (plural(count as u64, Noun(Both("autre extension", "other extension"), Both("autres extensions", "other extensions"))), ""),
+                Sliced::Hidden => (OUT_OF_REACH.text().to_owned(), HIDDEN_HELP.text()),
+                Sliced::Free => (t!("Libre", "Free").to_owned(), ""),
             };
             resp.on_hover_ui_at_pointer(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(strong(14.0).into_text(name));
-                ui.label(egui::RichText::new(format!("{}, {} du total", format_size(slice.size), share(slice.size, whole))).size(13.0));
+                ui.label(egui::RichText::new(tf!("{}, {} du total", "{}, {} of the total", format_size(slice.size), share(slice.size, whole))).size(13.0));
                 if !more.is_empty() {
                     ui.label(egui::RichText::new(more).size(12.5).color(pal.muted));
                 }
@@ -923,7 +927,7 @@ impl App {
         let pal = self.pal;
         let extensions = &folder.survey.extensions;
         let out_of_reach = (hidden > counted / 1000).then(|| format_size(hidden));
-        let tail = out_of_reach.as_ref().map_or(0.0, |size| legend_width(ui, "Hors de portée", size) + 2.0);
+        let tail = out_of_reach.as_ref().map_or(0.0, |size| legend_width(ui, OUT_OF_REACH.text(), size) + 2.0);
         let mut room = ui.available_width() - tail - MORE_WIDTH;
         let mut named = 0;
         // Sous un pour cent, une extension n'explique plus rien.
@@ -936,18 +940,18 @@ impl App {
             named += 1;
             let on = self.space.spot == Some(x.ext);
             let resp = legend(ui, pal.shade(folder.shades.of(x.ext)), &name, &size, on, true, &pal);
-            if resp.on_hover_text("Faire ressortir sur la carte").clicked() {
+            if resp.on_hover_text(t!("Faire ressortir sur la carte", "Highlight on the map")).clicked() {
                 self.actions.push(Action::Space(SpaceAction::Highlight(x.ext)));
             }
         }
         if let Some(size) = &out_of_reach {
-            legend(ui, pal.muted, "Hors de portée", size, false, false, &pal).on_hover_text(HIDDEN_HELP);
+            legend(ui, pal.muted, OUT_OF_REACH.text(), size, false, false, &pal).on_hover_text(HIDDEN_HELP.text());
         }
         let others = extensions.len() - named;
         if others > 0 {
             ui.add_space(8.0);
-            let label = plural(others as u64, "autre", "autres");
-            if inline_link(ui, &label, Some("Voir toutes les extensions"), &pal).clicked() {
+            let label = plural(others as u64, Noun(Both("autre", "more"), Both("autres", "more")));
+            if inline_link(ui, &label, Some(t!("Voir toutes les extensions", "See all the extensions")), &pal).clicked() {
                 self.actions.push(Action::Space(SpaceAction::ShowTab(Tab::Extensions)));
             }
         }
@@ -1004,7 +1008,12 @@ impl App {
             ui.set_min_height(34.0);
             ui.add_space(PAGE_LEFT - 10.0);
             ui.spacing_mut().item_spacing.x = 2.0;
-            let tabs = [(Tab::Map, "Carte"), (Tab::Content, "Contenu"), (Tab::Largest, "Plus gros fichiers"), (Tab::Extensions, "Extensions")];
+            let tabs = [
+                (Tab::Map, t!("Carte", "Map")),
+                (Tab::Content, t!("Contenu", "Contents")),
+                (Tab::Largest, t!("Plus gros fichiers", "Largest files")),
+                (Tab::Extensions, t!("Extensions", "Extensions")),
+            ];
             for (tab, label) in tabs.into_iter().filter(|(tab, _)| !wide || *tab != Tab::Map) {
                 if text_toggle(ui, label, current == tab, &pal).clicked() {
                     self.actions.push(Action::Space(SpaceAction::ShowTab(tab)));
@@ -1064,7 +1073,7 @@ impl App {
         let fate = self.space.gone.fate(&folder.tree, row.item);
         self.relayout |= self.lazy_fonts.ensure(ui.ctx(), &a.name);
         let size = format_size(row.size);
-        let state = if fate.is_some() { ", supprimé" } else { "" };
+        let state = if fate.is_some() { t!(", supprimé", ", deleted") } else { "" };
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, format!("{}, {size}{state}", a.name)));
         if resp.hovered() {
             self.space.hovered_row = Some(row.item);
@@ -1122,11 +1131,14 @@ impl App {
     pub(super) fn nothing_to_measure(&self, ui: &mut Ui, everything: bool) {
         let pal = self.pal;
         let text = if everything && self.space.places.is_empty() {
-            "Aucun lecteur n'est activé. Choisissez-en un en bas de la fenêtre."
+            t!("Aucun lecteur n'est activé. Choisissez-en un en bas de la fenêtre.", "No drive is turned on. Choose one at the bottom of the window.")
         } else if self.space.in_flux {
-            "Lecture du disque en cours : les dossiers apparaîtront ici au fur et à mesure."
+            t!(
+                "Lecture du disque en cours : les dossiers apparaîtront ici au fur et à mesure.",
+                "The disk is being read: folders will appear here as they are found."
+            )
         } else {
-            "Ce dossier est vide."
+            t!("Ce dossier est vide.", "This folder is empty.")
         };
         Frame::new().inner_margin(Margin { left: PAGE_LEFT as i8, right: 20, top: 16, bottom: 0 }).show(ui, |ui| {
             ui.add(egui::Label::new(egui::RichText::new(text).color(pal.muted)).wrap());
@@ -1141,7 +1153,7 @@ impl App {
         let Some(item) = self.space.selected else {
             match self.space.spot {
                 Some(ext) => self.spot_bar(&mut ui, &folder, ext),
-                None => drop(ui.colored_label(pal.muted, "Double-cliquez sur un dossier pour y entrer.")),
+                None => drop(ui.colored_label(pal.muted, t!("Double-cliquez sur un dossier pour y entrer.", "Double-click a folder to go in."))),
             }
             return;
         };
@@ -1155,15 +1167,15 @@ impl App {
             ui.spacing_mut().item_spacing.x = 14.0;
             let width = ui.available_width();
             if self.space.gone.is_underway(&a.path) {
-                ui.colored_label(pal.muted, "Suppression en cours…");
-            } else if width > 420.0 && !a.is_root && inline_link(ui, "Mettre à la Corbeille", Some("Suppr"), &pal).clicked() {
+                ui.colored_label(pal.muted, t!("Suppression en cours…", "Deleting…"));
+            } else if width > 420.0 && !a.is_root && inline_link(ui, &to_bin(), Some(DELETE.text()), &pal).clicked() {
                 self.actions.push(Action::Space(SpaceAction::Remove(item, Removal::Recycle)));
             }
-            if width > 620.0 && !a.is_root && inline_link(ui, "Afficher dans le dossier", Some("Ctrl+Entrée"), &pal).clicked() {
+            if width > 620.0 && !a.is_root && inline_link(ui, t!("Afficher dans le dossier", "Show in folder"), Some(CTRL_ENTER.text()), &pal).clicked() {
                 self.actions.push(Action::Space(SpaceAction::Shell(item, ShellAction::Reveal)));
             }
-            let verb = if a.is_dir { "Entrer" } else { "Ouvrir" };
-            if inline_link(ui, verb, Some("Entrée"), &pal).clicked() {
+            let verb = if a.is_dir { t!("Entrer", "Go in") } else { t!("Ouvrir", "Open") };
+            if inline_link(ui, verb, Some(ENTER.text()), &pal).clicked() {
                 self.actions.push(Action::Space(SpaceAction::Activate(item)));
             }
             ui.colored_label(pal.text, egui::RichText::new(format_size(a.size)).font(strong(14.0)));
@@ -1198,10 +1210,18 @@ enum Sliced {
     Free,
 }
 
-const HIDDEN_HELP: &str = if cfg!(windows) {
-    "Occupé selon Windows, mais illisible sans droits d'administrateur : dossiers protégés, points de restauration, structures du disque."
+const OUT_OF_REACH: Both = Both("Hors de portée", "Out of reach");
+
+const HIDDEN_HELP: Both = if cfg!(windows) {
+    Both(
+        "Occupé selon Windows, mais illisible sans droits d'administrateur : dossiers protégés, points de restauration, structures du disque.",
+        "Used according to Windows, but unreadable without administrator rights: protected folders, restore points, disk structures.",
+    )
 } else {
-    "Occupé selon Linux, mais illisible sans droits d'administrateur : dossiers protégés, place réservée au système, structures du disque."
+    Both(
+        "Occupé selon Linux, mais illisible sans droits d'administrateur : dossiers protégés, place réservée au système, structures du disque.",
+        "Used according to Linux, but unreadable without administrator rights: protected folders, space reserved for the system, disk structures.",
+    )
 };
 
 /// Répartit la barre. Une extension garde sa part tant qu'elle se voit.
@@ -1234,10 +1254,10 @@ impl App {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let in_bin = how == Removal::Recycle;
-            if in_bin && inline_link(ui, "Ouvrir la Corbeille", None, &pal).clicked() {
+            if in_bin && inline_link(ui, &open_bin(), None, &pal).clicked() {
                 self.actions.push(Action::Space(SpaceAction::Shell(item, ShellAction::ShowBin)));
             }
-            ui.colored_label(pal.muted, if in_bin { "Dans la Corbeille" } else { "Supprimé" });
+            ui.colored_label(pal.muted, fate_label(how));
             ui.colored_label(pal.muted, egui::RichText::new(format_size(a.size)).font(strong(14.0)));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1258,10 +1278,10 @@ impl App {
         let (size, files) = sum.map_or((0, 0), |x| (x.size, x.files));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            if inline_link(ui, "Tout montrer", Some("Échap"), &pal).clicked() {
+            if inline_link(ui, t!("Tout montrer", "Show all"), Some(ESCAPE.text()), &pal).clicked() {
                 self.actions.push(Action::Space(SpaceAction::Highlight(ext)));
             }
-            if files > 0 && can_search(ext) && inline_link(ui, "Voir ces fichiers", Some("Entrée"), &pal).clicked() {
+            if files > 0 && can_search(ext) && inline_link(ui, t!("Voir ces fichiers", "See these files"), Some(ENTER.text()), &pal).clicked() {
                 self.actions.push(Action::Space(SpaceAction::ShowFiles(ext)));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1269,9 +1289,15 @@ impl App {
                 swatch(ui, pal.shade(folder.shades.of(ext)));
                 ui.label(strong(14.0).into_text(extension_name(ext)));
                 let text = if files == 0 {
-                    "aucun fichier dans ce dossier".to_owned()
+                    t!("aucun fichier dans ce dossier", "no file in this folder").to_owned()
                 } else {
-                    format!("{} dans {}, {} du dossier affiché", format_size(size), plural(files, "fichier", "fichiers"), share(size, whole))
+                    tf!(
+                        "{} dans {}, {} du dossier affiché",
+                        "{} in {}, {} of the folder shown",
+                        format_size(size),
+                        plural(files, FILES),
+                        share(size, whole)
+                    )
                 };
                 ui.add(egui::Label::new(egui::RichText::new(text).size(13.5).color(pal.muted)).truncate());
             });
@@ -1281,7 +1307,7 @@ impl App {
 
 pub(super) fn extension_name(ext: Extension) -> String {
     let text = ext.text();
-    if text.is_empty() { "Sans extension".to_owned() } else { format!(".{}", display_safe(&text)) }
+    if text.is_empty() { t!("Sans extension", "No extension").to_owned() } else { format!(".{}", display_safe(&text)) }
 }
 
 /// Une extension que la syntaxe de recherche sait écrire.
@@ -1449,6 +1475,18 @@ fn struck(name: String, size: f32, pal: &Palette) -> LayoutJob {
     job
 }
 
+fn open_bin() -> String {
+    tf!("Ouvrir la Corbeille", "Open the {BIN}")
+}
+
+/// Ce qu'est devenu un élément supprimé.
+pub(super) fn fate_label(how: Removal) -> String {
+    match how {
+        Removal::Recycle => tf!("Dans la Corbeille", "In the {BIN}"),
+        Removal::Erase => t!("Supprimé", "Deleted").to_owned(),
+    }
+}
+
 /// Menu d'un élément, le même dans la liste et sur la carte.
 pub(super) fn space_menu(ui: &mut Ui, folder: &Folder, item: Item, fate: Option<Removal>, actions: &mut Vec<Action>, pal: &Palette) {
     ui.set_width(300.0);
@@ -1461,45 +1499,49 @@ pub(super) fn space_menu(ui: &mut Ui, folder: &Folder, item: Item, fate: Option<
     if let Some(how) = fate {
         // Il n'est plus là : reste à le retrouver.
         if how == Removal::Recycle {
-            entry(ui, icons::TRASH, "Ouvrir la Corbeille", "", SpaceAction::Shell(item, ShellAction::ShowBin));
+            entry(ui, icons::TRASH, &open_bin(), "", SpaceAction::Shell(item, ShellAction::ShowBin));
         }
-        entry(ui, icons::COPY, "Copier le chemin", "Ctrl+C", SpaceAction::Copy(item, CopyWhat::Path));
-        entry(ui, icons::FILE_TEXT, "Copier le nom", "", SpaceAction::Copy(item, CopyWhat::Name));
+        entry(ui, icons::COPY, t!("Copier le chemin", "Copy the path"), "Ctrl+C", SpaceAction::Copy(item, CopyWhat::Path));
+        entry(ui, icons::FILE_TEXT, t!("Copier le nom", "Copy the name"), "", SpaceAction::Copy(item, CopyWhat::Name));
         return;
     }
     let is_root = matches!(item, Item::Folder(id) if folder.tree.is_root(id) || id == EVERYTHING);
     let holder = match item {
         Item::Folder(id) => {
-            entry(ui, icons::SPACE, "Entrer dans ce dossier", "Entrée", SpaceAction::Enter(id));
-            entry(ui, icons::OPEN, &format!("Ouvrir dans {FILE_MANAGER}"), "", SpaceAction::Shell(item, ShellAction::OpenFolder));
+            entry(ui, icons::SPACE, t!("Entrer dans ce dossier", "Go into this folder"), ENTER.text(), SpaceAction::Enter(id));
+            entry(ui, icons::OPEN, &tf!("Ouvrir dans {}", "Open in {}", FILE_MANAGER.text()), "", SpaceAction::Shell(item, ShellAction::OpenFolder));
             folder.tree.parent(id)
         }
         Item::File(file) => {
-            entry(ui, icons::OPEN, "Ouvrir", "Entrée", SpaceAction::Activate(item));
+            entry(ui, icons::OPEN, t!("Ouvrir", "Open"), ENTER.text(), SpaceAction::Activate(item));
             if CAN_OPEN_WITH {
-                entry(ui, icons::APP, "Ouvrir avec…", "", SpaceAction::Shell(item, ShellAction::OpenWith));
+                entry(ui, icons::APP, t!("Ouvrir avec…", "Open with…"), "", SpaceAction::Shell(item, ShellAction::OpenWith));
             }
             folder.tree.folder_of(file)
         }
     };
     if !is_root {
-        entry(ui, icons::FOLDER_OPEN, "Afficher dans le dossier", "Ctrl+Entrée", SpaceAction::Shell(item, ShellAction::Reveal));
+        entry(ui, icons::FOLDER_OPEN, t!("Afficher dans le dossier", "Show in folder"), CTRL_ENTER.text(), SpaceAction::Shell(item, ShellAction::Reveal));
     }
     // Sur la carte, un fichier peut être rangé bien plus bas que le dossier affiché.
     if let Some(id) = holder.filter(|id| *id != folder.node && *id != EVERYTHING) {
-        entry(ui, icons::FOLDER, "Aller au dossier qui le contient", "", SpaceAction::Enter(id));
+        entry(ui, icons::FOLDER, t!("Aller au dossier qui le contient", "Go to the folder that holds it"), "", SpaceAction::Enter(id));
     }
     ui.separator();
-    entry(ui, icons::COPY, "Copier le chemin", "Ctrl+C", SpaceAction::Copy(item, CopyWhat::Path));
-    entry(ui, icons::FILE_TEXT, "Copier le nom", "", SpaceAction::Copy(item, CopyWhat::Name));
+    entry(ui, icons::COPY, t!("Copier le chemin", "Copy the path"), "Ctrl+C", SpaceAction::Copy(item, CopyWhat::Path));
+    entry(ui, icons::FILE_TEXT, t!("Copier le nom", "Copy the name"), "", SpaceAction::Copy(item, CopyWhat::Name));
     ui.separator();
-    let label = if matches!(item, Item::Folder(_)) { "Chercher dans ce dossier" } else { "Chercher dans le même dossier" };
+    let label = if matches!(item, Item::Folder(_)) {
+        t!("Chercher dans ce dossier", "Search in this folder")
+    } else {
+        t!("Chercher dans le même dossier", "Search in the same folder")
+    };
     entry(ui, icons::TEXT_SEARCH, label, "", SpaceAction::SearchIn(item));
-    entry(ui, icons::INFO, "Propriétés", "", SpaceAction::Shell(item, ShellAction::Properties));
+    entry(ui, icons::INFO, t!("Propriétés", "Properties"), "", SpaceAction::Shell(item, ShellAction::Properties));
     if !is_root {
         ui.separator();
-        entry(ui, icons::TRASH, "Mettre à la Corbeille", "Suppr", SpaceAction::Remove(item, Removal::Recycle));
-        entry(ui, icons::CLOSE, "Supprimer définitivement…", "Maj+Suppr", SpaceAction::Remove(item, Removal::Erase));
+        entry(ui, icons::TRASH, &to_bin(), DELETE.text(), SpaceAction::Remove(item, Removal::Recycle));
+        entry(ui, icons::CLOSE, t!("Supprimer définitivement…", "Delete for good…"), SHIFT_DELETE.text(), SpaceAction::Remove(item, Removal::Erase));
     }
 }
 
@@ -1524,11 +1566,14 @@ mod tests {
     }
 
     #[test]
-    fn shares_read_like_french_percentages() {
+    fn shares_read_naturally_in_both_languages() {
         assert_eq!(share(1, 2), "50\u{202F}%");
         assert_eq!(share(34, 1000), "3,4\u{202F}%");
         assert_eq!(share(1, 1_000_000), "<\u{202F}0,1\u{202F}%");
         assert_eq!(share(0, 10), "0\u{202F}%");
         assert_eq!(share(5, 0), "");
+        lang::within(lang::Lang::English, || {
+            assert_eq!([share(1, 2), share(34, 1000), share(1, 1_000_000)], ["50%", "3.4%", "<0.1%"]);
+        });
     }
 }

@@ -113,8 +113,8 @@ impl App {
                 let rect = Rect::from_min_size(origin + vec2(0.0, rows.top(slot)), vec2(width, rows.height(slot)));
                 if let Some(Slot::Header(title_text)) = self.slots.get(slot) {
                     let resp = ui.interact(rect, Id::unique(("titre", slot)), Sense::hover());
-                    resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title_text.as_str()));
-                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(title_text.clone(), title(17.0), pal.text));
+                    resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title_text.text()));
+                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(title_text.text().to_owned(), title(17.0), pal.text));
                     ui.painter().galley(pos2(rect.left() + PAGE_LEFT, rect.bottom() - 10.0 - galley.size().y), galley, pal.text);
                     continue;
                 }
@@ -161,52 +161,66 @@ impl App {
         Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_max_width(560.0);
             ui.spacing_mut().item_spacing.y = 12.0;
-            let headline = |ui: &mut Ui, text: String| {
+            let headline = |ui: &mut Ui, text: &str| {
                 ui.add(egui::Label::new(title(25.0).into_text(text)).wrap());
             };
-            let say = |ui: &mut Ui, text: String| {
+            let say = |ui: &mut Ui, text: &str| {
                 ui.add(egui::Label::new(egui::RichText::new(text).size(15.0).color(pal.muted)).wrap());
             };
             if enabled == 0 && self.engine.roots_ready() {
-                headline(ui, "Aucun lecteur n'est activé".to_owned());
-                say(ui, "Choisissez au moins un lecteur ou un dossier, en bas de la fenêtre, pour commencer à chercher.".to_owned());
+                headline(ui, t!("Aucun lecteur n'est activé", "No drive is turned on"));
+                say(ui, t!(
+                    "Choisissez au moins un lecteur ou un dossier, en bas de la fenêtre, pour commencer à chercher.",
+                    "Choose at least one drive or folder, at the bottom of the window, to start searching."
+                ));
                 return;
             }
             if let Some(err) = self.results.error.clone().filter(|_| !query.is_empty()) {
-                headline(ui, "Cette recherche n'a pas pu être lue".to_owned());
-                say(ui, err);
+                headline(ui, t!("Cette recherche n'a pas pu être lue", "This search could not be read"));
+                say(ui, &err);
                 return;
             }
             if query.is_empty() {
                 if is_scanning {
-                    headline(ui, "Première lecture de vos disques".to_owned());
-                    say(ui, format!(
+                    headline(ui, t!("Première lecture de vos disques", "Reading your disks for the first time"));
+                    say(ui, &tf!(
                         "{} éléments déjà vus. Cherchez sans attendre : les résultats s'ajoutent au fur et à mesure. Les prochains démarrages seront immédiats.",
+                        "{} items seen so far. Search right away: results are added as they are found. The next starts will be immediate.",
                         grouped(scanned)
                     ));
                 } else {
-                    headline(ui, "Tapez ce dont vous vous souvenez".to_owned());
-                    say(ui, "Inutile de connaître le nom exact : les fautes, les accents, les synonymes et les phrases comme « photos de 2023 » sont compris.".to_owned());
+                    headline(ui, t!("Tapez ce dont vous vous souvenez", "Type what you remember"));
+                    say(ui, t!(
+                        "Inutile de connaître le nom exact : les fautes, les accents, les synonymes et les phrases comme « photos de 2023 » sont compris.",
+                        "No need for the exact name: typos, synonyms and phrases like “photos from 2023” are understood."
+                    ));
                 }
                 return;
             }
             if self.waiting || self.content_running() {
                 return;
             }
-            headline(ui, format!("Rien ne correspond à « {} »", format::shorten(&display_safe(&query), 60)));
+            headline(ui, &tf!("Rien ne correspond à « {} »", "Nothing matches “{}”", format::shorten(&display_safe(&query), 60)));
             if is_scanning {
-                say(ui, format!("La lecture des disques continue ({} éléments vus) : ce fichier n'a peut-être pas encore été atteint.", grouped(scanned)));
+                say(ui, &tf!(
+                    "La lecture des disques continue ({} éléments vus) : ce fichier n'a peut-être pas encore été atteint.",
+                    "The disks are still being read ({} items seen): this file may not have been reached yet.",
+                    grouped(scanned)
+                ));
             }
             if has_reading {
-                say(ui, "Vous pouvez retirer un filtre en cliquant dessus, au-dessus de cette liste.".to_owned());
+                say(ui, t!(
+                    "Vous pouvez retirer un filtre en cliquant dessus, au-dessus de cette liste.",
+                    "You can remove a filter by clicking it, above this list."
+                ));
             }
-            if !self.content_mode && inline_link(ui, "Chercher ces mots dans le texte des fichiers", None, &pal).clicked() {
+            if !self.content_mode && inline_link(ui, t!("Chercher ces mots dans le texte des fichiers", "Search for these words inside files"), None, &pal).clicked() {
                 self.actions.push(Action::ToggleContent);
             }
-            if self.strict && inline_link(ui, "Désactiver le mode exact", None, &pal).clicked() {
+            if self.strict && inline_link(ui, t!("Désactiver le mode exact", "Turn off exact mode"), None, &pal).clicked() {
                 self.actions.push(Action::ToggleStrict);
             }
-            if self.settings.hide_hidden && inline_link(ui, "Inclure les éléments cachés", None, &pal).clicked() {
+            if self.settings.hide_hidden && inline_link(ui, t!("Inclure les éléments cachés", "Include hidden items"), None, &pal).clicked() {
                 self.actions.push(Action::SetHideHidden(false));
             }
         });
@@ -289,22 +303,22 @@ fn context_menu(ui: &mut Ui, slot: usize, is_dir: bool, actions: &mut Vec<Action
             actions.push(action);
         }
     };
-    item(ui, icons::OPEN, "Ouvrir", "Entrée", Action::Open(slot));
+    item(ui, icons::OPEN, t!("Ouvrir", "Open"), ENTER.text(), Action::Open(slot));
     if !is_dir {
         if platform::CAN_OPEN_WITH {
-            item(ui, icons::APP, "Ouvrir avec…", "", Action::ShellOn(slot, ShellAction::OpenWith));
+            item(ui, icons::APP, t!("Ouvrir avec…", "Open with…"), "", Action::ShellOn(slot, ShellAction::OpenWith));
         }
     }
-    item(ui, icons::FOLDER_OPEN, "Afficher dans le dossier", "Ctrl+Entrée", Action::ShellOn(slot, ShellAction::Reveal));
+    item(ui, icons::FOLDER_OPEN, t!("Afficher dans le dossier", "Show in folder"), CTRL_ENTER.text(), Action::ShellOn(slot, ShellAction::Reveal));
     ui.separator();
-    item(ui, icons::COPY, "Copier le chemin", "Ctrl+C", Action::Copy(slot, CopyWhat::Path));
-    item(ui, icons::FILE_TEXT, "Copier le nom", "", Action::Copy(slot, CopyWhat::Name));
-    item(ui, icons::FOLDER, "Copier le dossier", "", Action::Copy(slot, CopyWhat::Folder));
+    item(ui, icons::COPY, t!("Copier le chemin", "Copy the path"), "Ctrl+C", Action::Copy(slot, CopyWhat::Path));
+    item(ui, icons::FILE_TEXT, t!("Copier le nom", "Copy the name"), "", Action::Copy(slot, CopyWhat::Name));
+    item(ui, icons::FOLDER, t!("Copier le dossier", "Copy the folder"), "", Action::Copy(slot, CopyWhat::Folder));
     ui.separator();
-    let label = if is_dir { "Chercher dans ce dossier" } else { "Chercher dans le même dossier" };
+    let label = if is_dir { t!("Chercher dans ce dossier", "Search in this folder") } else { t!("Chercher dans le même dossier", "Search in the same folder") };
     item(ui, icons::TEXT_SEARCH, label, "", Action::SearchInFolder(slot));
-    item(ui, icons::SPACE, "Voir la place occupée", "", Action::ShowSpace(slot));
-    item(ui, icons::INFO, "Propriétés", "", Action::ShellOn(slot, ShellAction::Properties));
+    item(ui, icons::SPACE, t!("Voir la place occupée", "See the space it takes"), "", Action::ShowSpace(slot));
+    item(ui, icons::INFO, t!("Propriétés", "Properties"), "", Action::ShellOn(slot, ShellAction::Properties));
 }
 
 #[cfg(test)]

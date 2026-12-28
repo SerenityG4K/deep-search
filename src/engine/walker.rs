@@ -12,6 +12,7 @@ use super::catchup::depth_of;
 use super::index::{Segment, SegmentBuilder};
 use super::text::{fold, path_within};
 use crate::platform;
+use crate::tf;
 
 /// Taille visée d'un segment.
 const SEGMENT_ENTRIES: usize = 64 * 1024;
@@ -20,12 +21,35 @@ const FLUSH_EVERY: Duration = Duration::from_millis(400);
 const MAX_DEPTH: u16 = 2048;
 const MAX_ERROR_SAMPLES: usize = 200;
 
+/// Ce qui n'a pas pu être lu ou enregistré, et pourquoi.
+#[derive(Clone, Debug)]
+pub enum Trouble {
+    Denied(PathBuf),
+    /// Une panique, contenue.
+    Internal(PathBuf),
+    Unreadable(PathBuf, String),
+    Interrupted(PathBuf),
+    NotSaved(String),
+}
+
+impl Trouble {
+    pub fn text(&self) -> String {
+        match self {
+            Trouble::Denied(path) => tf!("{} (accès refusé)", "{} (access denied)", path.display()),
+            Trouble::Internal(path) => tf!("{} (erreur interne)", "{} (internal error)", path.display()),
+            Trouble::Unreadable(path, why) => format!("{} ({why})", path.display()),
+            Trouble::Interrupted(path) => tf!("{} (indexation interrompue)", "{} (indexing interrupted)", path.display()),
+            Trouble::NotSaved(why) => tf!("Enregistrement de l'index impossible : {why}", "The index could not be saved: {why}"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct WalkStats {
     pub entries: AtomicU64,
     pub dirs: AtomicU64,
     pub denied: AtomicU64,
-    pub errors: Mutex<Vec<String>>,
+    pub errors: Mutex<Vec<Trouble>>,
     /// Une racine n'a pas pu être lue : le résultat du parcours ne vaut rien.
     pub root_failed: AtomicBool,
 }
@@ -125,7 +149,7 @@ fn worker(
             visit(cfg, stats, &job, &mut builder, &mut local);
         }));
         if outcome.is_err() {
-            note_error(stats, &job.path, "erreur interne");
+            note_error(stats, Trouble::Internal(platform::native_path(&job.path)));
             builder = SegmentBuilder::new(cfg.cloud);
         }
 
@@ -160,11 +184,11 @@ fn worker(
     }
 }
 
-fn note_error(stats: &WalkStats, path: &[u16], why: &str) {
+fn note_error(stats: &WalkStats, trouble: Trouble) {
     stats.denied.fetch_add(1, Ordering::Relaxed);
     let mut errors = stats.errors.lock();
     if errors.len() < MAX_ERROR_SAMPLES {
-        errors.push(format!("{} ({why})", platform::native_path(path).display()));
+        errors.push(trouble);
     }
 }
 
@@ -199,12 +223,9 @@ fn visit(cfg: &WalkConfig, stats: &WalkStats, job: &Job, builder: &mut SegmentBu
         }
         // Pendant un parcours, un dossier peut disparaître : ce n'est pas une anomalie.
         if e.kind() != std::io::ErrorKind::NotFound {
-            let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                "accès refusé".to_owned()
-            } else {
-                e.to_string()
-            };
-            note_error(stats, path, &why);
+            let path = platform::native_path(path);
+            let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
+            note_error(stats, if denied { Trouble::Denied(path) } else { Trouble::Unreadable(path, e.to_string()) });
         }
     }
 }

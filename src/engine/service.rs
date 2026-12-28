@@ -23,9 +23,11 @@ use super::lexicon::{self, Kind};
 use super::query::{KnownFolder, ParseContext, parse};
 use super::search::{self, Compiled, Hit, SearchOptions, SearchOutcome, Snapshot, is_remote};
 use super::text::{fold, path_within};
-use super::walker::{self, WalkConfig, WalkStats};
+use super::walker::{self, Trouble, WalkConfig, WalkStats};
 use super::watch::{MAX_PENDING_CHANGES, Pending, Watch};
+use crate::lang::Both;
 use crate::platform::{self, DriveKind};
+use crate::{t, tf};
 
 const PUBLISH_EVERY: Duration = Duration::from_millis(350);
 const LIVE_TICK: Duration = Duration::from_secs(1);
@@ -58,10 +60,29 @@ pub enum RootKind {
 #[derive(Clone, Debug)]
 pub struct RootSpec {
     pub path: PathBuf,
-    pub label: String,
+    /// Nom du volume ou du dossier. Pour l'afficher : `label()`.
+    pub name: String,
     pub kind: RootKind,
     pub cloud: bool,
     pub ready: bool,
+}
+
+impl RootSpec {
+    /// Comment l'emplacement se présente : « C: Données », « Z: réseau », « / système ».
+    pub fn label(&self) -> String {
+        if self.kind == RootKind::Folder {
+            return self.name.clone();
+        }
+        let root = self.path.to_string_lossy();
+        let letter = root.trim_end_matches('\\');
+        if self.kind == RootKind::Drive(DriveKind::Network) {
+            tf!("{letter} réseau", "{letter} (network)")
+        } else if letter == "/" {
+            t!("/ système", "/ (system)").to_owned()
+        } else {
+            format!("{letter} {}", self.name).trim_end().to_owned()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +109,7 @@ pub struct RootView {
     pub entries: u64,
     pub scanned: u64,
     pub denied: u64,
-    pub denied_samples: Vec<String>,
+    pub denied_samples: Vec<Trouble>,
     pub live: bool,
     pub saved_at: u64,
     /// Faux tant que la place occupée n'est qu'estimée, d'après un index d'une version passée.
@@ -248,14 +269,14 @@ pub struct Engine {
 fn known_folders() -> Vec<KnownFolder> {
     let mut out = Vec::new();
     for (key, path) in platform::user_folders() {
-        let (names, label): (&'static [&'static str], &'static str) = match key {
-            "desktop" => (&["bureau", "desktop"], "Bureau"),
-            "documents" => (&["documents", "document"], "Documents"),
-            "downloads" => (&["telechargements", "telechargement", "downloads", "download"], "Téléchargements"),
-            "pictures" => (&["images", "photos", "pictures"], "Images"),
-            "music" => (&["musique", "music"], "Musique"),
-            "videos" => (&["videos", "video"], "Vidéos"),
-            "onedrive" => (&["onedrive"], "OneDrive"),
+        let (names, label): (&'static [&'static str], Both) = match key {
+            "desktop" => (&["bureau", "desktop"], Both("Bureau", "Desktop")),
+            "documents" => (&["documents", "document"], Both("Documents", "Documents")),
+            "downloads" => (&["telechargements", "telechargement", "downloads", "download"], Both("Téléchargements", "Downloads")),
+            "pictures" => (&["images", "photos", "pictures"], Both("Images", "Pictures")),
+            "music" => (&["musique", "music"], Both("Musique", "Music")),
+            "videos" => (&["videos", "video"], Both("Vidéos", "Videos")),
+            "onedrive" => (&["onedrive"], Both("OneDrive", "OneDrive")),
             _ => continue,
         };
         out.push(KnownFolder { names, label, path: fold(&platform::index_text(&path)) });
@@ -473,12 +494,12 @@ impl Engine {
         let target = normalized_root(&path);
         let mut all = self.shared.roots.lock();
         if all.iter().any(|s| normalized_root(&s.spec.path) == target) {
-            return Err("Ce dossier est déjà dans la liste.".to_owned());
+            return Err(t!("Ce dossier est déjà dans la liste.", "This folder is already in the list.").to_owned());
         }
         if let Some(parent) =
             all.iter().find(|s| s.enabled && is_under(&target, &normalized_root(&s.spec.path)))
         {
-            return Err(format!("Ce dossier est déjà couvert par {}.", parent.spec.label));
+            return Err(tf!("Ce dossier est déjà couvert par {}.", "This folder is already covered by {}.", parent.spec.label()));
         }
         all.push(RootSlot::new(folder_spec(&path), true));
         let i = all.len() - 1;
@@ -630,7 +651,7 @@ impl Engine {
         let shared = self.shared.clone();
         spawn_named("export", move || {
             let result = catch_unwind(AssertUnwindSafe(|| run_export(&shared, &req, listed, &path, format)))
-                .unwrap_or_else(|_| Err("L'export a échoué à cause d'une erreur interne.".to_owned()));
+                .unwrap_or_else(|_| Err(t!("L'export a échoué à cause d'une erreur interne.", "The export failed because of an internal error.").to_owned()));
             let _ = shared.events.send(EngineEvent::ExportDone(result.map(|n| (n, path))));
             (shared.wake)();
         });
@@ -697,15 +718,7 @@ impl Drop for Engine {
 }
 
 fn drive_spec(d: &platform::DriveInfo) -> RootSpec {
-    let letter = d.root.trim_end_matches('\\');
-    let label = if d.kind == DriveKind::Network {
-        format!("{letter} réseau")
-    } else if d.label.is_empty() {
-        letter.to_owned()
-    } else {
-        format!("{letter} {}", d.label)
-    };
-    RootSpec { path: PathBuf::from(&d.root), label, kind: RootKind::Drive(d.kind), cloud: d.cloud, ready: d.ready }
+    RootSpec { path: PathBuf::from(&d.root), name: d.label.clone(), kind: RootKind::Drive(d.kind), cloud: d.cloud, ready: d.ready }
 }
 
 fn install_roots(shared: &Arc<Shared>, enabled: Option<&[PathBuf]>, folders: &[PathBuf], autostart: bool) {
@@ -749,11 +762,11 @@ fn spawn_named(name: &str, f: impl FnOnce() + Send + 'static) {
 
 fn folder_spec(path: &Path) -> RootSpec {
     let path = with_own_separators(path);
-    let label = path
+    let name = path
         .file_name()
         .map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
     let unc = path.to_string_lossy().starts_with("\\\\");
-    RootSpec { path, label, kind: RootKind::Folder, cloud: unc, ready: true }
+    RootSpec { path, name, kind: RootKind::Folder, cloud: unc, ready: true }
 }
 
 fn stop_slot(slot: &mut RootSlot) {
@@ -822,7 +835,7 @@ fn start_indexer(shared: &Arc<Shared>, index: usize, full: bool) {
             run_indexer(&s, &spec, &cancel, &stats, &pending, &rescan_flag, full);
         }));
         if outcome.is_err() {
-            stats.errors.lock().push(format!("{} (indexation interrompue)", path.display()));
+            stats.errors.lock().push(Trouble::Interrupted(path.clone()));
             with_slot(&s, &path, &cancel, |slot| {
                 slot.walking = false;
                 slot.phase = RootPhase::Ready;
@@ -988,7 +1001,7 @@ fn save_index(shared: &Shared, root: &Path, cancel: &Arc<AtomicBool>) {
     });
     let Some((segments, provenance, stats)) = job else { return };
     if let Err(e) = cache::save(&cache::cache_path(&shared.data_dir, root), root, &segments, &provenance) {
-        stats.errors.lock().push(format!("Enregistrement de l'index impossible : {e}"));
+        stats.errors.lock().push(Trouble::NotSaved(e.to_string()));
     }
 }
 
@@ -1358,7 +1371,11 @@ fn search_loop(shared: &Arc<Shared>, requests: &Receiver<SearchRequest>) {
         if run.is_err() {
             let _ = shared.events.send(EngineEvent::Failed {
                 id,
-                message: "La recherche a rencontré une erreur interne. L'index reste intact : relancez la recherche.".to_owned(),
+                message: t!(
+                    "La recherche a rencontré une erreur interne. L'index reste intact : relancez la recherche.",
+                    "The search hit an internal error. The index is intact: search again."
+                )
+                .to_owned(),
             });
             (shared.wake)();
         }
@@ -1469,11 +1486,12 @@ fn run_export(
             let learned = shared.learned.read().clone();
             let opts = SearchOptions { limit: EXPORT_LIMIT, ..req.opts.clone() };
             let outcome = search::run(query, &opts, &snapshot, &learned, &|| false)
-                .ok_or_else(|| "L'export a été interrompu.".to_owned())?;
+                .ok_or_else(|| t!("L'export a été interrompu.", "The export was interrupted.").to_owned())?;
             (snapshot, outcome.hits)
         }
     };
-    export::write_results(path, format, &snapshot, &hits).map_err(|e| format!("Impossible d'écrire le fichier : {e}"))?;
+    export::write_results(path, format, &snapshot, &hits)
+        .map_err(|e| tf!("Impossible d'écrire le fichier : {e}", "The file could not be written: {e}"))?;
     Ok(hits.len() as u64)
 }
 
@@ -1913,7 +1931,7 @@ mod tests {
     fn export_writes_a_file() {
         let r = rig("export");
         let out = r.data.join("sortie.csv");
-        r.engine.export(request(9, "rapport", false), None, out.clone(), ExportFormat::Csv);
+        r.engine.export(request(9, "rapport", false), None, out.clone(), ExportFormat::Csv(';'));
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             assert!(Instant::now() < deadline);

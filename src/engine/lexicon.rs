@@ -5,6 +5,9 @@ use std::sync::OnceLock;
 
 use rustc_hash::FxHashMap;
 
+use crate::lang::Both;
+use crate::t;
+
 /// Famille d'un fichier, déduite de son extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -41,46 +44,23 @@ impl Kind {
     /// Nom affiché dans le détail d'un résultat.
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Other => "Fichier",
-            Kind::Folder => "Dossier",
-            Kind::Document => "Document",
-            Kind::Pdf => "PDF",
-            Kind::Spreadsheet => "Tableur",
-            Kind::Presentation => "Présentation",
-            Kind::Text => "Texte",
-            Kind::Image => "Image",
-            Kind::Video => "Vidéo",
-            Kind::Audio => "Audio",
-            Kind::Archive => "Archive",
-            Kind::Code => "Code source",
-            Kind::Executable => "Programme",
-            Kind::Shortcut => "Raccourci",
-            Kind::Font => "Police",
-            Kind::Database => "Base de données",
-            Kind::System => "Fichier système",
-        }
-    }
-
-    /// Forme utilisée dans la phrase de reformulation : « Des images… ».
-    pub fn plural(self) -> &'static str {
-        match self {
-            Kind::Other => "fichiers",
-            Kind::Folder => "dossiers",
-            Kind::Document => "documents",
-            Kind::Pdf => "PDF",
-            Kind::Spreadsheet => "tableurs",
-            Kind::Presentation => "présentations",
-            Kind::Text => "textes",
-            Kind::Image => "images",
-            Kind::Video => "vidéos",
-            Kind::Audio => "fichiers audio",
-            Kind::Archive => "archives",
-            Kind::Code => "fichiers de code",
-            Kind::Executable => "programmes",
-            Kind::Shortcut => "raccourcis",
-            Kind::Font => "polices",
-            Kind::Database => "bases de données",
-            Kind::System => "fichiers système",
+            Kind::Other => t!("Fichier", "File"),
+            Kind::Folder => t!("Dossier", "Folder"),
+            Kind::Document => t!("Document", "Document"),
+            Kind::Pdf => t!("PDF", "PDF"),
+            Kind::Spreadsheet => t!("Tableur", "Spreadsheet"),
+            Kind::Presentation => t!("Présentation", "Presentation"),
+            Kind::Text => t!("Texte", "Text"),
+            Kind::Image => t!("Image", "Image"),
+            Kind::Video => t!("Vidéo", "Video"),
+            Kind::Audio => t!("Audio", "Audio"),
+            Kind::Archive => t!("Archive", "Archive"),
+            Kind::Code => t!("Code source", "Source code"),
+            Kind::Executable => t!("Programme", "Program"),
+            Kind::Shortcut => t!("Raccourci", "Shortcut"),
+            Kind::Font => t!("Police", "Font"),
+            Kind::Database => t!("Base de données", "Database"),
+            Kind::System => t!("Fichier système", "System file"),
         }
     }
 }
@@ -182,37 +162,37 @@ pub enum Meaning {
 }
 
 /// Sens d'un mot de la requête (`photos`, `word`, `dossier`…).
-pub fn meaning_of(word: &str) -> Option<(Meaning, &'static str)> {
+pub fn meaning_of(word: &str) -> Option<(Meaning, Both)> {
     use Kind::*;
     Some(match word {
         "image" | "images" | "photo" | "photos" | "picture" | "pictures" | "pic" | "pics" | "img" => {
-            (Meaning::Kinds(&[Image]), "des images")
+            (Meaning::Kinds(&[Image]), Both("des images", "images"))
         }
-        "video" | "videos" | "film" | "films" | "movie" | "movies" => (Meaning::Kinds(&[Video]), "des vidéos"),
+        "video" | "videos" | "film" | "films" | "movie" | "movies" => (Meaning::Kinds(&[Video]), Both("des vidéos", "videos")),
         "musique" | "musiques" | "music" | "audio" | "chanson" | "chansons" | "song" | "songs" => {
-            (Meaning::Kinds(&[Audio]), "de l'audio")
+            (Meaning::Kinds(&[Audio]), Both("de l'audio", "audio files"))
         }
         "document" | "documents" | "doc" | "docs" => {
-            (Meaning::Kinds(&[Document, Pdf, Spreadsheet, Presentation, Text]), "des documents")
+            (Meaning::Kinds(&[Document, Pdf, Spreadsheet, Presentation, Text]), Both("des documents", "documents"))
         }
-        "texte" | "textes" | "text" => (Meaning::Kinds(&[Text]), "des textes"),
+        "texte" | "textes" | "text" => (Meaning::Kinds(&[Text]), Both("des textes", "text files")),
         "tableur" | "tableurs" | "classeur" | "classeurs" | "spreadsheet" | "spreadsheets" => {
-            (Meaning::Kinds(&[Spreadsheet]), "des tableurs")
+            (Meaning::Kinds(&[Spreadsheet]), Both("des tableurs", "spreadsheets"))
         }
-        "excel" => (Meaning::Exts(&["xls", "xlsx", "xlsm", "xlsb"]), "des fichiers Excel"),
-        "word" => (Meaning::Exts(&["doc", "docx", "docm"]), "des fichiers Word"),
+        "excel" => (Meaning::Exts(&["xls", "xlsx", "xlsm", "xlsb"]), Both("des fichiers Excel", "Excel files")),
+        "word" => (Meaning::Exts(&["doc", "docx", "docm"]), Both("des fichiers Word", "Word files")),
         "powerpoint" | "presentation" | "presentations" | "diaporama" | "diaporamas" | "slides" => {
-            (Meaning::Kinds(&[Presentation]), "des présentations")
+            (Meaning::Kinds(&[Presentation]), Both("des présentations", "presentations"))
         }
-        "pdf" | "pdfs" => (Meaning::Kinds(&[Pdf]), "des PDF"),
-        "archive" | "archives" => (Meaning::Kinds(&[Archive]), "des archives"),
-        "code" | "script" | "scripts" => (Meaning::Kinds(&[Code]), "du code"),
+        "pdf" | "pdfs" => (Meaning::Kinds(&[Pdf]), Both("des PDF", "PDFs")),
+        "archive" | "archives" => (Meaning::Kinds(&[Archive]), Both("des archives", "archives")),
+        "code" | "script" | "scripts" => (Meaning::Kinds(&[Code]), Both("du code", "code")),
         "programme" | "programmes" | "logiciel" | "logiciels" | "executable" | "executables" | "installateur"
-        | "installer" => (Meaning::Kinds(&[Executable]), "des programmes"),
-        "raccourci" | "raccourcis" | "shortcut" | "shortcuts" => (Meaning::Kinds(&[Shortcut]), "des raccourcis"),
-        "police" | "polices" | "font" | "fonts" => (Meaning::Kinds(&[Font]), "des polices"),
+        | "installer" => (Meaning::Kinds(&[Executable]), Both("des programmes", "programs")),
+        "raccourci" | "raccourcis" | "shortcut" | "shortcuts" => (Meaning::Kinds(&[Shortcut]), Both("des raccourcis", "shortcuts")),
+        "police" | "polices" | "font" | "fonts" => (Meaning::Kinds(&[Font]), Both("des polices", "fonts")),
         "dossier" | "dossiers" | "folder" | "folders" | "repertoire" | "repertoires" => {
-            (Meaning::Folder, "des dossiers")
+            (Meaning::Folder, Both("des dossiers", "folders"))
         }
         _ => return None,
     })

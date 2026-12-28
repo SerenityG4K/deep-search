@@ -6,6 +6,9 @@
 //!   dsq --contenu "mot de passe"
 //!   dsq --espace C:\Users
 //!   dsq --stats
+//!
+//! Les options ont un nom anglais et, pour certaines, un nom français. Les textes suivent la
+//! langue choisie dans l'interface, ou celle du système.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -19,8 +22,11 @@ use deep_search::engine::search::SearchOptions;
 use deep_search::engine::service::{Engine, EngineConfig, EngineEvent, RootPhase, SearchRequest, unix_now};
 use deep_search::engine::space::{EVERYTHING, Family, Item, SpaceTree};
 use deep_search::engine::text::display_safe;
+use deep_search::engine::query::quoted;
+use deep_search::lang::{Both, FILES, Noun};
 use deep_search::platform;
 use deep_search::ui::settings::Settings;
+use deep_search::{t, tf};
 use time::UtcOffset;
 
 struct Args {
@@ -49,9 +55,9 @@ fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--root" => a.roots.push(PathBuf::from(it.next().ok_or("--root attend un chemin")?)),
+            "--root" => a.roots.push(PathBuf::from(it.next().ok_or(t!("--root attend un chemin", "--root needs a path"))?)),
             "--limit" => {
-                a.limit = it.next().and_then(|v| v.parse().ok()).ok_or("--limit attend un nombre")?;
+                a.limit = it.next().and_then(|v| v.parse().ok()).ok_or(t!("--limit attend un nombre", "--limit needs a number"))?;
             }
             "--strict" => a.strict = true,
             "--contenu" | "--content" => a.content = true,
@@ -69,19 +75,32 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
-const USAGE: &str = "Usage : dsq [--root CHEMIN]... [--limit N] [--strict] [--contenu] [--stats] [--bench] [REQUÊTE]\n        dsq --espace [--limit N] [DOSSIER]";
+const USAGE: Both = Both(
+    "Usage : dsq [--root CHEMIN]... [--limit N] [--strict] [--contenu] [--stats] [--bench] [REQUÊTE]\n        dsq --espace [--limit N] [DOSSIER]",
+    "Usage: dsq [--root PATH]... [--limit N] [--strict] [--content] [--stats] [--bench] [QUERY]\n       dsq --space [--limit N] [FOLDER]",
+);
+
+const ITEMS: Noun = Noun(Both("élément", "item"), Both("éléments", "items"));
+const FOLDERS: Noun = Noun(Both("dossier", "folder"), Both("dossiers", "folders"));
+
+/// Un nombre et son nom, sans séparateur de milliers : un script peut relire ces lignes.
+fn count(n: u64, noun: Noun) -> String {
+    format!("{n} {}", noun.agreed(n))
+}
 
 fn main() {
     if let Some(path) = std::env::args().nth(2).filter(|_| std::env::args().nth(1).as_deref() == Some("--extract-pdf")) {
         std::process::exit(content::run_pdf_worker(std::path::Path::new(&path)));
     }
+    let settings = Settings::load(&platform::data_dir().join("settings.json"));
+    settings.language.apply();
     let args = match parse_args() {
         Ok(a) => a,
         Err(msg) => {
             if !msg.is_empty() {
                 eprintln!("{msg}");
             }
-            eprintln!("{USAGE}");
+            eprintln!("{}", USAGE.text());
             std::process::exit(2);
         }
     };
@@ -93,7 +112,7 @@ fn main() {
             enabled: (!args.roots.is_empty()).then(|| args.roots.clone()),
             folders: args.roots.iter().filter(|r| r.as_os_str().len() > 3).cloned().collect(),
             // Mêmes dossiers ignorés que dans l'interface : les deux partagent leurs index.
-            excluded: Settings::load(&platform::data_dir().join("settings.json")).excluded,
+            excluded: settings.excluded,
             pdf_worker: std::env::current_exe().ok(),
             autostart: true,
         },
@@ -113,13 +132,17 @@ fn main() {
             break;
         }
         eprint!(
-            "\rIndexation : {} éléments, {:.0} s   ",
-            roots.iter().map(|r| r.scanned).sum::<u64>(),
-            started.elapsed().as_secs_f32()
+            "{}",
+            tf!(
+                "\rIndexation : {}, {:.0} s   ",
+                "\rIndexing: {}, {:.0} s   ",
+                count(roots.iter().map(|r| r.scanned).sum(), ITEMS),
+                started.elapsed().as_secs_f32()
+            )
         );
         std::thread::sleep(Duration::from_millis(250));
     }
-    eprintln!("\rIndex prêt en {:.2} s{:30}", started.elapsed().as_secs_f32(), "");
+    eprintln!("{}", tf!("\rIndex prêt en {:.2} s{:30}", "\rIndex ready in {:.2} s{:30}", started.elapsed().as_secs_f32(), ""));
 
     if let Some(folder) = &args.space {
         report_space(&engine, folder, args.limit);
@@ -155,7 +178,7 @@ fn report_space(engine: &Engine, folder: &Path, limit: usize) {
         EVERYTHING
     } else {
         tree.find(folder).unwrap_or_else(|| {
-            eprintln!("Ce dossier n'est pas dans l'index : {}", shown(folder));
+            eprintln!("{}", tf!("Ce dossier n'est pas dans l'index : {}", "This folder is not in the index: {}", shown(folder)));
             std::process::exit(1);
         })
     };
@@ -166,20 +189,28 @@ fn report_space(engine: &Engine, folder: &Path, limit: usize) {
 
     let total = tree.total(node);
     println!(
-        "{} occupés par {} fichiers et {} dossiers, plus {} en ligne",
-        format_size(total.disk),
-        total.files,
-        total.folders,
-        format_size(total.online)
+        "{}",
+        tf!(
+            "{} occupés par {} et {}, plus {} en ligne",
+            "{} used by {} and {}, plus {} online",
+            format_size(total.disk),
+            count(total.files, FILES),
+            count(total.folders, FOLDERS),
+            format_size(total.online)
+        )
     );
     let of = if node == EVERYTHING { None } else { tree.root_of(node) };
     if let Some(space) = of.filter(|r| **r == *tree.path(node)).and_then(platform::volume_space) {
         let used = space.total - space.free;
         println!(
-            "Volume : {} occupés sur {} ; {} hors de portée de l'index",
-            format_size(used),
-            format_size(space.total),
-            format_size(used.saturating_sub(total.disk))
+            "{}",
+            tf!(
+                "Volume : {} occupés sur {} ; {} hors de portée de l'index",
+                "Volume: {} used of {}; {} out of reach of the index",
+                format_size(used),
+                format_size(space.total),
+                format_size(used.saturating_sub(total.disk))
+            )
         );
     }
     for (family, size) in Family::ALL.iter().zip(survey.families) {
@@ -189,15 +220,16 @@ fn report_space(engine: &Engine, folder: &Path, limit: usize) {
         Item::Folder(id) => tree.path(id),
         Item::File(f) => tree.file_path(f),
     };
-    println!("\nContenu :");
+    println!("\n{}", t!("Contenu :", "Contents:"));
     rows.iter().take(limit).for_each(|r| println!("{:>10}  {}", format_size(r.size), shown(&path(r.item))));
-    println!("\nExtensions :");
+    println!("\n{}", t!("Extensions :", "Extensions:"));
     for x in survey.extensions.iter().take(limit) {
-        println!("{:>10}  .{} ({} fichiers, {})", format_size(x.size), display_safe(&x.ext.text()), x.files, x.family.label());
+        println!("{:>10}  .{} ({}, {})", format_size(x.size), display_safe(&x.ext.text()), count(x.files, FILES), x.family.label());
     }
-    println!("\nPlus gros fichiers :");
+    println!("\n{}", t!("Plus gros fichiers :", "Largest files:"));
     survey.largest.iter().for_each(|r| println!("{:>10}  {}", format_size(r.size), shown(&path(r.item))));
-    eprintln!("Calcul en {:.0} ms, lecture du dossier en {:.0} ms", built.as_secs_f64() * 1e3, read.as_secs_f64() * 1e3);
+    let (built, read) = (built.as_secs_f64() * 1e3, read.as_secs_f64() * 1e3);
+    eprintln!("{}", tf!("Calcul en {built:.0} ms, lecture du dossier en {read:.0} ms", "Computed in {built:.0} ms, folder read in {read:.0} ms"));
 }
 
 fn report_stats(engine: &Engine) {
@@ -206,28 +238,36 @@ fn report_stats(engine: &Engine) {
     let dirs: usize = snapshot.segments.iter().map(|s| s.dirs.len()).sum();
     for r in engine.roots() {
         let phase = match r.phase {
-            RootPhase::Idle => "désactivé",
-            RootPhase::Loading => "chargement",
-            RootPhase::CatchingUp => "rattrapage en cours",
-            RootPhase::Scanning { refreshing: true } => "mise à jour en cours",
-            RootPhase::Scanning { refreshing: false } => "parcours en cours",
-            RootPhase::Ready => "à jour",
+            RootPhase::Idle => t!("désactivé", "off"),
+            RootPhase::Loading => t!("chargement", "loading"),
+            RootPhase::CatchingUp => t!("rattrapage en cours", "catching up"),
+            RootPhase::Scanning { refreshing: true } => t!("mise à jour en cours", "updating"),
+            RootPhase::Scanning { refreshing: false } => t!("parcours en cours", "reading"),
+            RootPhase::Ready => t!("à jour", "up to date"),
         };
         println!(
-            "{:<28} {:>11} éléments  {:<22} refusés: {:<6} direct: {}",
-            display_safe(&r.spec.label),
-            r.entries,
-            phase,
-            r.denied,
-            if r.live { "oui" } else { "non" }
+            "{}",
+            tf!(
+                "{:<28} {:>11} éléments  {:<22} refusés: {:<6} direct: {}",
+                "{:<28} {:>11} items  {:<22} denied: {:<6} live: {}",
+                display_safe(&r.spec.label()),
+                r.entries,
+                phase,
+                r.denied,
+                if r.live { t!("oui", "yes") } else { t!("non", "no") }
+            )
         );
     }
     println!(
-        "Total : {} éléments, {} dossiers, {} segments, {} en mémoire",
-        snapshot.entry_count(),
-        dirs,
-        snapshot.segments.len(),
-        format_size(memory as u64)
+        "{}",
+        tf!(
+            "Total : {} éléments, {} dossiers, {} segments, {} en mémoire",
+            "Total: {} items, {} folders, {} segments, {} in memory",
+            snapshot.entry_count(),
+            dirs,
+            snapshot.segments.len(),
+            format_size(memory as u64)
+        )
     );
 }
 
@@ -261,10 +301,10 @@ fn run_query(engine: &Engine, args: &Args) {
                 }
                 let reading: Vec<&str> = r.outcome.compiled.query.reading.iter().map(|p| p.text.as_str()).collect();
                 if !reading.is_empty() {
-                    eprintln!("Compris : {}", reading.join(" "));
+                    eprintln!("{}", tf!("Compris : {}", "Understood: {}", reading.join(" ")));
                 }
                 for (typed, fixed) in &r.outcome.corrections {
-                    eprintln!("Vouliez-vous dire « {fixed} » plutôt que « {typed} » ?");
+                    eprintln!("{}", tf!("Vouliez-vous dire {} plutôt que {} ?", "Did you mean {} rather than {}?", quoted(fixed), quoted(typed)));
                 }
                 for h in &r.outcome.hits {
                     let (s, e) = r.snapshot.resolve(h).expect("résultat valide");
@@ -277,7 +317,9 @@ fn run_query(engine: &Engine, args: &Args) {
                         shown(&s.full_path(h.idx))
                     );
                 }
-                eprintln!("{} résultats en {:.1} ms", r.outcome.total, r.outcome.elapsed.as_secs_f64() * 1000.0);
+                let results = Noun(Both("résultat", "result"), Both("résultats", "results"));
+                let ms = r.outcome.elapsed.as_secs_f64() * 1000.0;
+                eprintln!("{}", tf!("{} en {ms:.1} ms", "{} in {ms:.1} ms", count(r.outcome.total, results)));
                 if r.content.is_none() {
                     return;
                 }
@@ -295,7 +337,7 @@ fn run_query(engine: &Engine, args: &Args) {
             }
             Some(_) => {}
             None => {
-                eprintln!("Aucune réponse du moteur.");
+                eprintln!("{}", t!("Aucune réponse du moteur.", "The engine did not answer."));
                 std::process::exit(1);
             }
         }
@@ -321,7 +363,7 @@ fn run_bench(engine: &Engine) {
         "*.d?l",
         "dans:windows dll",
     ];
-    println!("{:<34} {:>12} {:>11} {:>11}", "requête", "résultats", "1re (ms)", "médiane (ms)");
+    println!("{:<34} {:>12} {:>11} {:>11}", t!("requête", "query"), t!("résultats", "results"), t!("1re (ms)", "first (ms)"), t!("médiane (ms)", "median (ms)"));
     let mut id = 10;
     for q in QUERIES {
         let mut times = Vec::new();

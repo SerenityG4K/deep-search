@@ -6,7 +6,7 @@ use egui::emath::GuiRounding;
 use egui::epaint::{Mesh, Shape, Vertex, WHITE_UV};
 
 use super::removal::Gone;
-use super::space::{about, share, space_menu};
+use super::space::{about, fate_label, share, space_menu};
 use super::*;
 use crate::engine::space::{Extension, Family, Item, NodeId};
 use crate::ui::space::{Folder, SpaceView};
@@ -115,7 +115,11 @@ impl App {
 
         let resp = ui.interact(rect, Id::unique("carte"), Sense::CLICK);
         resp.widget_info(|| {
-            WidgetInfo::labeled(Role::Image, true, "Carte de l'espace : la surface de chaque case suit la taille du fichier")
+            let label = t!(
+                "Carte de l'espace : la surface de chaque case suit la taille du fichier",
+                "Map of the space: the area of each tile follows the size of the file"
+            );
+            WidgetInfo::labeled(Role::Image, true, label)
         });
         if self.moving(ui, rect) {
             return;
@@ -282,7 +286,7 @@ impl App {
             What::File { file, .. } => about(folder, Item::File(file)).name,
             What::Small { count } => {
                 let n = grouped(count);
-                let options = [format!("{n} petits fichiers"), format!("{n} petits"), format!("+{n}")];
+                let options = [tf!("{n} petits fichiers", "{n} small files"), tf!("{n} petits", "{n} small"), format!("+{n}")];
                 let fits = |text: &String| {
                     ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), body(12.0), pal.text)).size().x <= room
                 };
@@ -322,17 +326,21 @@ impl App {
         let (heading, detail) = match tile.what {
             What::Folder { id, .. } => {
                 let total = tree.total(id);
-                (super::space::place_name(tree, id), plural(total.files, "fichier", "fichiers"))
+                (super::space::place_name(tree, id), plural(total.files, FILES))
             }
             What::File { file, .. } => {
                 let a = about(folder, Item::File(file));
-                let online = if a.flags & F_CLOUD != 0 { ", en ligne" } else { "" };
+                let online = if a.flags & F_CLOUD != 0 { t!(", en ligne", ", online") } else { "" };
                 let family = tree.family(file);
                 let kind = if family == Family::Other { "" } else { family.label() };
                 (a.name, format!("{kind}{online}").trim_start_matches(", ").to_owned())
             }
             What::Small { count } => {
-                (plural(count, "fichier trop petit pour la carte", "fichiers trop petits pour la carte"), String::new())
+                let tiny = Noun(
+                    Both("fichier trop petit pour la carte", "file too small for the map"),
+                    Both("fichiers trop petits pour la carte", "files too small for the map"),
+                );
+                (plural(count, tiny), String::new())
             }
         };
         let fate = tile_fate(&self.space.gone, folder, tile);
@@ -352,14 +360,13 @@ impl App {
         tip.show(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.add(egui::Label::new(strong(14.0).into_text(format::shorten(&heading, 120))).wrap());
-            let mut line = format!("{}, {} du dossier affiché", format_size(tile.size), share(tile.size, whole));
+            let mut line = tf!("{}, {} du dossier affiché", "{}, {} of the folder shown", format_size(tile.size), share(tile.size, whole));
             if !detail.is_empty() {
                 line.push_str(&format!(", {}", lower_first(&detail)));
             }
             ui.label(egui::RichText::new(line).size(13.0));
             if let Some(how) = fate {
-                let text = if how == Removal::Recycle { "Dans la Corbeille" } else { "Supprimé" };
-                ui.label(egui::RichText::new(text).size(13.0).color(pal.gone));
+                ui.label(egui::RichText::new(fate_label(how)).size(13.0).color(pal.gone));
             }
             if !place.is_empty() {
                 let place = ui.fonts_mut(|f| elide_steps(f, &place, &[], &body(12.5), 350.0)).0;

@@ -25,10 +25,9 @@ fn cloud_drives_are_recognised_by_name() {
 }
 
 #[test]
-fn shell_actions_on_missing_paths_report_a_clear_message() {
+fn shell_actions_say_when_a_file_is_gone() {
     let missing = Path::new(r"C:\ce_dossier_n_existe_pas_12345\fichier.txt");
-    let opened = shell_action(ShellAction::Open, missing);
-    assert!(opened.is_err_and(|m| m.contains("n'existe plus")));
+    assert_eq!(shell_action(ShellAction::Open, missing), Err(ShellError::Missing));
     assert!(shell_action(ShellAction::Reveal, missing).is_err());
 }
 

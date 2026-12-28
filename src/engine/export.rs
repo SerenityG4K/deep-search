@@ -11,10 +11,12 @@ use super::lexicon::Kind;
 use super::search::{Hit, Snapshot};
 use super::text::display_safe;
 use crate::platform::native_text;
+use crate::t;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
-    Csv,
+    /// Avec son séparateur : voir `platform::csv_separator`.
+    Csv(char),
     Txt,
 }
 
@@ -29,7 +31,7 @@ fn neutralize(cell: &str) -> String {
 
 fn csv_cell(cell: &str) -> String {
     let safe = neutralize(cell);
-    if safe.contains(['"', ';', '\n', '\r']) {
+    if safe.contains(['"', ';', ',', '\n', '\r']) {
         format!("\"{}\"", safe.replace('"', "\"\""))
     } else {
         safe
@@ -61,15 +63,22 @@ pub fn write_results(path: &Path, format: ExportFormat, snap: &Snapshot, hits: &
     let result = (|| -> io::Result<()> {
         let mut w = BufWriter::new(File::create(&tmp)?);
         match format {
-            ExportFormat::Csv => {
-                // Le BOM et le point-virgule font ouvrir correctement le fichier dans Excel en français.
-                w.write_all(b"\xEF\xBB\xBFNom;Dossier;Taille (octets);Modifi\xC3\xA9;Type\r\n")?;
+            ExportFormat::Csv(sep) => {
+                // Sans le BOM ni le séparateur attendu, Excel mélange les accents et les colonnes.
+                let titles = [
+                    t!("Nom", "Name"),
+                    t!("Dossier", "Folder"),
+                    t!("Taille (octets)", "Size (bytes)"),
+                    t!("Modifié", "Modified"),
+                    t!("Type", "Type"),
+                ];
+                write!(w, "\u{FEFF}{}\r\n", titles.join(&sep.to_string()))?;
                 for h in hits {
                     let Some((seg, e)) = snap.resolve(h) else { continue };
                     let dir = seg.dir_path(&seg.dirs[e.dir as usize]);
                     writeln!(
                         w,
-                        "{};{};{};{};{}\r",
+                        "{}{sep}{}{sep}{}{sep}{}{sep}{}\r",
                         csv_cell(&seg.name(e)),
                         csv_cell(&native_text(dir)),
                         e.size,
@@ -106,6 +115,7 @@ pub fn write_results(path: &Path, format: ExportFormat, snap: &Snapshot, hits: &
 mod tests {
     use super::super::index::testkit::{real, segment, written};
     use super::*;
+    use crate::lang::{Lang, within};
     use std::sync::Arc;
 
     fn snap(items: &[(&str, &str, u64, u32)]) -> (Snapshot, Vec<Hit>) {
@@ -132,6 +142,7 @@ mod tests {
     #[test]
     fn csv_quotes_separators_and_quotes() {
         assert_eq!(csv_cell("a;b"), "\"a;b\"");
+        assert_eq!(csv_cell("a,b"), "\"a,b\"");
         assert_eq!(csv_cell("a\"b"), "\"a\"\"b\"");
         assert_eq!(csv_cell("=a;b"), "\"'=a;b\"");
     }
@@ -140,12 +151,15 @@ mod tests {
     fn csv_export_is_excel_ready() {
         let p = temp("a.csv");
         let (s, h) = snap(&[("C:\\Été", "=danger;.txt", 12, 1_700_000_000)]);
-        write_results(&p, ExportFormat::Csv, &s, &h).unwrap();
-        let bytes = fs::read(&p).unwrap();
+        write_results(&p, ExportFormat::Csv(';'), &s, &h).unwrap();
+        let french = fs::read_to_string(&p).unwrap();
+        within(Lang::English, || write_results(&p, ExportFormat::Csv(','), &s, &h)).unwrap();
+        let english = fs::read_to_string(&p).unwrap();
         fs::remove_file(&p).unwrap();
-        assert!(bytes.starts_with(b"\xEF\xBB\xBF"));
-        let text = String::from_utf8(bytes).unwrap();
-        assert!(text.contains(&format!("\"'=danger;.txt\";{};12;", written("C:\\Été"))));
+        assert!(french.starts_with("\u{FEFF}Nom;Dossier;Taille (octets);Modifié;Type\r\n"));
+        assert!(french.contains(&format!("\"'=danger;.txt\";{};12;", written("C:\\Été"))));
+        assert!(english.starts_with("\u{FEFF}Name,Folder,Size (bytes),Modified,Type\r\n"));
+        assert!(english.contains(&format!("\"'=danger;.txt\",{},12,", written("C:\\Été"))));
     }
 
     #[test]
@@ -162,7 +176,7 @@ mod tests {
     #[test]
     fn failure_leaves_nothing_behind() {
         let (s, h) = snap(&[("C:\\x", "a", 0, 0)]);
-        assert!(write_results(&real("Z:\\nexiste\\pas\\a.csv"), ExportFormat::Csv, &s, &h).is_err());
+        assert!(write_results(&real("Z:\\nexiste\\pas\\a.csv"), ExportFormat::Csv(';'), &s, &h).is_err());
     }
 
     #[test]

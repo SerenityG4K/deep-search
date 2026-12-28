@@ -23,15 +23,19 @@ use std::time::{Duration, Instant, SystemTime};
 use parking_lot::Mutex;
 
 use super::{
-    DriveInfo, DriveKind, JournalRecord, JournalState, RawItem, Removal, RemoveError, ShellAction, VolumeSpace,
-    looks_like_cloud,
+    DriveInfo, DriveKind, JournalRecord, JournalState, RawItem, Removal, RemoveError, ShellAction, ShellError, VolumeSpace,
+    looks_like_cloud, refused,
 };
 use crate::engine::lexicon::{Kind, kind_of_ext};
+use crate::lang::Both;
+use crate::{t, tf};
 
 /// Nom du système, tel qu'il se place dans une phrase.
 pub const SYSTEM: &str = "Linux";
 /// Le gestionnaire de fichiers, avec son article.
-pub const FILE_MANAGER: &str = "le gestionnaire de fichiers";
+pub const FILE_MANAGER: Both = Both("le gestionnaire de fichiers", "the file manager");
+/// Le nom anglais de la Corbeille.
+pub const BIN: &str = "Trash";
 /// Aucune commande commune à tous les bureaux ne demande avec quel programme ouvrir.
 pub const CAN_OPEN_WITH: bool = false;
 
@@ -195,14 +199,13 @@ fn choose_drives(mounts: Vec<Mount>) -> Vec<DriveInfo> {
         if !seen.insert((m.device, m.shown)) {
             continue;
         }
-        let label = if is_root { "système".to_owned() } else { String::new() };
         let kind = match () {
             _ if distant => DriveKind::Network,
             _ if removable => DriveKind::Removable,
             _ => DriveKind::Fixed,
         };
         let cloud = distant || looks_like_cloud(&text);
-        drives.push(DriveInfo { root: text, label, filesystem: m.kind, kind, cloud, ready: true });
+        drives.push(DriveInfo { root: text, label: String::new(), filesystem: m.kind, kind, cloud, ready: true });
     }
     drives
 }
@@ -417,6 +420,28 @@ pub fn animations_enabled() -> bool {
     true
 }
 
+/// Le bureau est-il en français ?
+pub fn speaks_french() -> bool {
+    prefers_french(|name| std::env::var(name).ok())
+}
+
+/// `LANGUAGE`, une liste par ordre de préférence, passe devant les autres, sauf en langue « C ».
+fn prefers_french(variable: impl Fn(&str) -> Option<String>) -> bool {
+    let set = |name: &str| variable(name).filter(|v| !v.is_empty());
+    let Some(locale) = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(set) else { return false };
+    let code = |locale: &str| locale.split(['_', '.', '@']).next().unwrap_or_default().to_ascii_lowercase();
+    if matches!(code(&locale).as_str(), "c" | "posix") {
+        return false;
+    }
+    let wished = set("LANGUAGE").unwrap_or(locale);
+    wished.split(':').map(code).find(|l| l == "fr" || l == "en").is_some_and(|l| l == "fr")
+}
+
+/// Le bureau n'en a pas : c'est la langue qui décide.
+pub(super) fn list_separator() -> Option<char> {
+    None
+}
+
 /// La barre de titre appartient au bureau, qui suit son propre thème.
 pub fn style_title_bar(_: isize, _: bool, _: [u8; 4], _: [u8; 4]) {}
 
@@ -521,31 +546,38 @@ pub fn is_dangerous_type(_: &str) -> bool {
 
 /// Exécute une action du bureau. Bloquant : à lancer hors du fil d'interface.
 /// Aucune ligne de commande n'est construite : un nom de fichier ne peut rien injecter.
-pub fn shell_action(action: ShellAction, path: &Path) -> Result<(), String> {
+pub fn shell_action(action: ShellAction, path: &Path) -> Result<(), ShellError> {
+    let failed = |why: &str| Err(ShellError::Failed(why.to_owned()));
     let open = |what: &OsStr| match run_desktop(Command::new("xdg-open").arg(what)) {
         Ok(true) => Ok(()),
-        Ok(false) => Err("Aucune application n'est associée à ce type de fichier.".to_owned()),
-        Err(_) => Err("La commande xdg-open est introuvable. Installez le paquet xdg-utils.".to_owned()),
+        Ok(false) => failed(t!("Aucune application n'est associée à ce type de fichier.", "No app is associated with this type of file.")),
+        Err(_) => failed(t!(
+            "La commande xdg-open est introuvable. Installez le paquet xdg-utils.",
+            "The xdg-open command was not found. Install the xdg-utils package."
+        )),
     };
     if action == ShellAction::ShowBin {
         return open(OsStr::new("trash:///"));
     }
     // Un chemin relatif pourrait passer pour une option.
     if !path.is_absolute() || std::fs::symlink_metadata(path).is_err() {
-        return Err("Ce fichier n'existe plus à cet emplacement.".to_owned());
+        return Err(ShellError::Missing);
     }
     if action == ShellAction::OpenFolder {
         super::check_folder(path)?;
     }
     if action == ShellAction::Open && looks_runnable(path) {
-        return Err(super::NEEDS_CONSENT.to_owned());
+        return Err(ShellError::NeedsConsent);
     }
     let parent = path.parent().unwrap_or(path);
     match action {
         ShellAction::Reveal if ask_file_manager("ShowItems", path) => Ok(()),
         ShellAction::Reveal => open(parent.as_os_str()),
         ShellAction::Properties if ask_file_manager("ShowItemProperties", path) => Ok(()),
-        ShellAction::Properties => Err("Votre gestionnaire de fichiers ne sait pas montrer les propriétés.".to_owned()),
+        ShellAction::Properties => failed(t!(
+            "Votre gestionnaire de fichiers ne sait pas montrer les propriétés.",
+            "Your file manager cannot show properties."
+        )),
         _ => open(path.as_os_str()),
     }
 }
@@ -570,15 +602,19 @@ pub(super) fn holds_volume(path: &Path) -> bool {
 
 /// Dit à l'utilisateur pourquoi rien n'a été supprimé.
 pub(super) fn removal_failure(err: &io::Error) -> RemoveError {
-    RemoveError::Failed(match err.kind() {
+    refused(match err.kind() {
         io::ErrorKind::NotFound => return RemoveError::Missing,
-        io::ErrorKind::PermissionDenied => "Linux refuse de le supprimer : il ne vous appartient pas, ou il est protégé.".to_owned(),
-        io::ErrorKind::ReadOnlyFilesystem => "Ce volume est en lecture seule.".to_owned(),
-        io::ErrorKind::ResourceBusy => "Un volume est monté à cet endroit, ou un programme s'en sert.".to_owned(),
-        io::ErrorKind::DirectoryNotEmpty => {
-            "Une partie de ce dossier n'a pas pu être supprimée. Actualisez avec F5 pour voir ce qui reste.".to_owned()
-        }
-        _ => format!("Linux n'a pas pu le supprimer : {err}"),
+        io::ErrorKind::PermissionDenied => t!(
+            "Linux refuse de le supprimer : il ne vous appartient pas, ou il est protégé.",
+            "Linux refuses to delete it: it does not belong to you, or it is protected."
+        ),
+        io::ErrorKind::ReadOnlyFilesystem => t!("Ce volume est en lecture seule.", "This volume is read-only."),
+        io::ErrorKind::ResourceBusy => t!(
+            "Un volume est monté à cet endroit, ou un programme s'en sert.",
+            "A volume is mounted there, or a program is using it."
+        ),
+        io::ErrorKind::DirectoryNotEmpty => super::left_behind(),
+        _ => return RemoveError::Failed(tf!("Linux n'a pas pu le supprimer : {err}", "Linux could not delete it: {err}")),
     })
 }
 
@@ -711,6 +747,32 @@ pub(super) fn recycle(path: &Path, _is_folder: bool, _size: u64) -> Result<Remov
 mod tests {
     use super::super::tests::playground;
     use super::*;
+
+    #[test]
+    fn the_language_follows_the_desktop() {
+        let french = |vars: &[(&str, &str)]| prefers_french(|name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned()));
+        for vars in [
+            &[("LANG", "fr_FR.UTF-8")][..],
+            &[("LANG", "fr")],
+            &[("LANG", "en_US.UTF-8"), ("LC_ALL", "fr_CA")],
+            &[("LANG", "en_US.UTF-8"), ("LANGUAGE", "fr:en")],
+            &[("LANG", "de_DE.UTF-8"), ("LANGUAGE", "de:fr:en")],
+            &[("LC_ALL", ""), ("LANG", "fr_BE@euro")],
+        ] {
+            assert!(french(vars), "{vars:?}");
+        }
+        for vars in [
+            &[][..],
+            &[("LANG", "en_GB.UTF-8")],
+            &[("LANG", "de_DE.UTF-8")],
+            &[("LANG", "C.UTF-8"), ("LANGUAGE", "fr")],
+            &[("LANG", "fr_FR.UTF-8"), ("LC_ALL", "POSIX")],
+            &[("LANG", "fr_FR.UTF-8"), ("LANGUAGE", "en:fr")],
+            &[("LANG", "fur_IT.UTF-8")],
+        ] {
+            assert!(!french(vars), "{vars:?}");
+        }
+    }
 
     #[test]
     fn any_file_name_survives_the_trip_through_the_index() {
@@ -860,7 +922,7 @@ ligne illisible";
             std::fs::write(dir.join(name), content).unwrap();
             assert_eq!(looks_runnable(&dir.join(name)), runnable, "{name}");
         }
-        assert_eq!(shell_action(ShellAction::Open, &dir.join("outil")), Err(super::super::NEEDS_CONSENT.to_owned()));
+        assert_eq!(shell_action(ShellAction::Open, &dir.join("outil")), Err(ShellError::NeedsConsent));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -8,7 +8,9 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::ColorImage;
 
 use crate::engine::content::{self, Skip};
+use crate::lang::Both;
 use crate::platform;
+use crate::{t, tf};
 
 const MAX_IMAGE_FILE: u64 = 128 << 20;
 const THUMB_EDGE: u32 = 900;
@@ -58,7 +60,7 @@ impl PreviewWorker {
                 let content = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     build(&job, pdf_worker.as_deref(), &|| !job_rx.is_empty())
                 }))
-                .unwrap_or_else(|_| PreviewContent::Message("Ce fichier n'a pas pu être lu pour l'aperçu.".to_owned()));
+                .unwrap_or_else(|_| say(t!("Ce fichier n'a pas pu être lu pour l'aperçu.", "This file could not be read for the preview.")));
                 if res_tx.send(PreviewResult { id, content }).is_err() {
                     return;
                 }
@@ -77,43 +79,52 @@ impl PreviewWorker {
     }
 }
 
+const NO_PREVIEW: Both = Both("Pas d'aperçu pour ce type de fichier.", "No preview for this type of file.");
+
+fn say(text: &str) -> PreviewContent {
+    PreviewContent::Message(text.to_owned())
+}
+
 fn build(job: &PreviewJob, pdf_worker: Option<&std::path::Path>, cancel: &(dyn Fn() -> bool + Sync)) -> PreviewContent {
     if job.is_dir {
         return folder(job);
     }
     if job.remote {
-        return PreviewContent::Message(
-            "Fichier en ligne : pas d'aperçu, pour ne pas le télécharger. Ouvrez-le si vous en avez besoin.".to_owned(),
-        );
+        return say(t!(
+            "Fichier en ligne : pas d'aperçu, pour ne pas le télécharger. Ouvrez-le si vous en avez besoin.",
+            "Online file: no preview, to avoid downloading it. Open it if you need it."
+        ));
     }
     if job.is_image {
         return image_preview(job);
     }
     if job.is_text_like {
         return match content::preview_text(&job.path, &job.ext, pdf_worker, cancel) {
-            Ok(text) if text.trim().is_empty() => PreviewContent::Message("Ce fichier ne contient pas de texte.".to_owned()),
+            Ok(text) if text.trim().is_empty() => say(t!("Ce fichier ne contient pas de texte.", "This file contains no text.")),
             Ok(text) => PreviewContent::Text(text),
-            Err(Skip::Binary | Skip::NoText) => PreviewContent::Message("Pas d'aperçu pour ce type de fichier.".to_owned()),
-            Err(Skip::TooBig) => PreviewContent::Message("Fichier trop volumineux pour un aperçu.".to_owned()),
-            Err(Skip::Cloud) => PreviewContent::Message(
-                "Fichier en ligne : pas d'aperçu, pour ne pas le télécharger.".to_owned(),
-            ),
-            Err(Skip::Unreadable) => PreviewContent::Message(
-                "Lecture impossible : le fichier est peut-être verrouillé, déplacé ou protégé.".to_owned(),
-            ),
+            Err(Skip::Binary | Skip::NoText) => say(NO_PREVIEW.text()),
+            Err(Skip::TooBig) => say(t!("Fichier trop volumineux pour un aperçu.", "This file is too big for a preview.")),
+            Err(Skip::Cloud) => say(t!(
+                "Fichier en ligne : pas d'aperçu, pour ne pas le télécharger.",
+                "Online file: no preview, to avoid downloading it."
+            )),
+            Err(Skip::Unreadable) => say(t!(
+                "Lecture impossible : le fichier est peut-être verrouillé, déplacé ou protégé.",
+                "This file cannot be read: it may be locked, moved or protected."
+            )),
         };
     }
-    PreviewContent::Message("Pas d'aperçu pour ce type de fichier.".to_owned())
+    say(NO_PREVIEW.text())
 }
 
 fn folder(job: &PreviewJob) -> PreviewContent {
     if job.remote {
-        return PreviewContent::Message("Dossier en ligne : pas d'aperçu.".to_owned());
+        return say(t!("Dossier en ligne : pas d'aperçu.", "Online folder: no preview."));
     }
     let mut is_link = true;
     let _ = platform::stat_entry(&job.path, |raw| is_link = raw.is_link);
     if is_link {
-        return PreviewContent::Message("Lien vers un autre emplacement : pas d'aperçu.".to_owned());
+        return say(t!("Lien vers un autre emplacement : pas d'aperçu.", "Link to another location: no preview."));
     }
     let wide = platform::index_wide(&job.path);
     let mut items: Vec<(String, bool)> = Vec::new();
@@ -126,10 +137,14 @@ fn folder(job: &PreviewJob) -> PreviewContent {
         }
     });
     if listed.is_err() {
-        return PreviewContent::Message(format!("{} refuse l'accès à ce dossier, ou il n'existe plus.", platform::SYSTEM));
+        return PreviewContent::Message(tf!(
+            "{} refuse l'accès à ce dossier, ou il n'existe plus.",
+            "{} denies access to this folder, or it no longer exists.",
+            platform::SYSTEM
+        ));
     }
     if items.is_empty() {
-        return PreviewContent::Message("Ce dossier est vide.".to_owned());
+        return say(t!("Ce dossier est vide.", "This folder is empty."));
     }
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
     PreviewContent::Folder { items, more }
@@ -137,11 +152,11 @@ fn folder(job: &PreviewJob) -> PreviewContent {
 
 fn image_preview(job: &PreviewJob) -> PreviewContent {
     if job.size > MAX_IMAGE_FILE {
-        return PreviewContent::Message("Image trop volumineuse pour un aperçu.".to_owned());
+        return say(t!("Image trop volumineuse pour un aperçu.", "This image is too big for a preview."));
     }
     match decode_image(job) {
         Some(image) => PreviewContent::Image(image),
-        None => PreviewContent::Message("Format d'image non pris en charge pour l'aperçu.".to_owned()),
+        None => say(t!("Format d'image non pris en charge pour l'aperçu.", "This image format has no preview.")),
     }
 }
 

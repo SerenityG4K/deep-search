@@ -25,6 +25,7 @@ use ::windows::Win32::UI::Shell::{
 };
 use windows_core::{HRESULT, PCWSTR, Ref, implement};
 use windows_sys::Win32::Foundation::{CloseHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE, MAX_PATH};
+use windows_sys::Win32::Globalization::{GetLocaleInfoEx, GetUserDefaultUILanguage, LOCALE_SLIST};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
@@ -69,14 +70,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::core::GUID;
 
 use super::{
-    DriveInfo, DriveKind, JournalRecord, JournalState, RawItem, Removal, RemoveError, ShellAction, VolumeSpace,
-    estimated_disk, looks_like_cloud,
+    DriveInfo, DriveKind, JournalRecord, JournalState, RawItem, Removal, RemoveError, ShellAction, ShellError, VolumeSpace,
+    estimated_disk, looks_like_cloud, refused,
 };
+use crate::lang::Both;
+use crate::{t, tf};
 
 /// Nom du système, tel qu'il se place dans une phrase.
 pub const SYSTEM: &str = "Windows";
 /// Le gestionnaire de fichiers, avec son article.
-pub const FILE_MANAGER: &str = "l'Explorateur";
+pub const FILE_MANAGER: Both = Both("l'Explorateur", "File Explorer");
+/// Le nom anglais de la Corbeille.
+pub const BIN: &str = "Recycle Bin";
 /// Windows sait demander avec quel programme ouvrir un fichier.
 pub const CAN_OPEN_WITH: bool = true;
 
@@ -253,7 +258,8 @@ fn list_with_places(dir: &[u16], visit: &mut impl FnMut(&RawItem)) -> Option<io:
         }
         started = true;
         if !each_item(&buf, visit) {
-            break Some(Err(io::Error::new(io::ErrorKind::InvalidData, "énumération illisible")));
+            let why = t!("énumération illisible", "unreadable listing");
+            break Some(Err(io::Error::new(io::ErrorKind::InvalidData, why)));
         }
     };
     BUFFER.set(buf);
@@ -700,6 +706,23 @@ pub fn lower_thread_priority(background: bool) {
     }
 }
 
+/// Windows est-il affiché en français, quel que soit le pays ?
+pub fn speaks_french() -> bool {
+    const PRIMARY: u16 = 0x3FF;
+    const FRENCH: u16 = 0x0C;
+    // SAFETY : cet appel ne prend aucun argument et n'échoue jamais.
+    unsafe { GetUserDefaultUILanguage() & PRIMARY == FRENCH }
+}
+
+/// Séparateur de liste des réglages régionaux.
+pub(super) fn list_separator() -> Option<char> {
+    let mut text = [0u16; 4];
+    // SAFETY : la taille annoncée est celle du tampon ; un nom nul désigne les réglages de l'utilisateur.
+    let len = unsafe { GetLocaleInfoEx(null(), LOCALE_SLIST, text.as_mut_ptr(), text.len() as i32) };
+    // Le zéro final est compté : un seul caractère en donne deux.
+    if len == 2 { char::from_u32(text[0] as u32) } else { None }
+}
+
 /// Faux si l'utilisateur a désactivé les animations de Windows.
 pub fn animations_enabled() -> bool {
     let mut enabled: i32 = 1;
@@ -781,24 +804,39 @@ fn limited_job(memory: usize) -> io::Result<JobHandle> {
     Ok(job)
 }
 
-fn message_for(err: io::Error, path: &Path) -> String {
+/// Aucune erreur à montrer si l'utilisateur a lui-même renoncé.
+fn error_for(err: io::Error, path: &Path) -> Option<ShellError> {
     let too_long = path.as_os_str().len() >= MAX_PATH as usize;
-    match err.raw_os_error() {
-        Some(2 | 3) => "Ce fichier n'existe plus à cet emplacement.".to_owned(),
-        Some(5) => "Windows refuse l'accès à ce fichier.".to_owned(),
-        Some(1155) => "Aucune application n'est associée à ce type de fichier. Utilisez « Ouvrir avec ».".to_owned(),
-        Some(1223) => String::new(),
-        _ if too_long => "Ce chemin dépasse la longueur que l'Explorateur sait ouvrir. Affichez le dossier parent.".to_owned(),
-        _ => format!("Windows n'a pas pu ouvrir ce fichier : {err}"),
-    }
+    Some(ShellError::Failed(match err.raw_os_error() {
+        Some(2 | 3) => return Some(ShellError::Missing),
+        Some(1223) => return None,
+        Some(5) => t!("Windows refuse l'accès à ce fichier.", "Windows denies access to this file.").to_owned(),
+        Some(1155) => t!(
+            "Aucune application n'est associée à ce type de fichier. Utilisez « Ouvrir avec ».",
+            "No app is associated with this type of file. Use “Open with”."
+        )
+        .to_owned(),
+        _ if too_long => t!(
+            "Ce chemin dépasse la longueur que l'Explorateur sait ouvrir. Affichez le dossier parent.",
+            "This path is longer than File Explorer can open. Show the parent folder instead."
+        )
+        .to_owned(),
+        _ => tf!("Windows n'a pas pu ouvrir ce fichier : {err}", "Windows could not open this file: {err}"),
+    }))
 }
 
 /// Exécute une action du Shell. Bloquant : à lancer hors du fil d'interface.
 /// Aucune ligne de commande n'est construite : un nom de fichier ne peut rien injecter.
-pub fn shell_action(action: ShellAction, path: &Path) -> Result<(), String> {
+pub fn shell_action(action: ShellAction, path: &Path) -> Result<(), ShellError> {
     // Il ouvrirait le voisin sans point, peut-être un programme, à la place du fichier choisi.
     if action != ShellAction::ShowBin && is_rewritten(path) {
-        return Err("Windows ne sait pas ouvrir un nom qui finit par un point ou une espace.".to_owned());
+        return Err(ShellError::Failed(
+            t!(
+                "Windows ne sait pas ouvrir un nom qui finit par un point ou une espace.",
+                "Windows cannot open a name that ends with a dot or a space."
+            )
+            .to_owned(),
+        ));
     }
     if action == ShellAction::OpenFolder {
         super::check_folder(path)?;
@@ -816,13 +854,7 @@ pub fn shell_action(action: ShellAction, path: &Path) -> Result<(), String> {
         // SAFETY : équilibre le CoInitializeEx réussi ci-dessus.
         unsafe { CoUninitialize() };
     }
-    match result {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let msg = message_for(e, path);
-            if msg.is_empty() { Ok(()) } else { Err(msg) }
-        }
-    }
+    result.or_else(|e| error_for(e, path).map_or(Ok(()), Err))
 }
 
 /// Identifiant d'un élément pour le Shell. Contrairement à un nom, il ne se réinterprète pas.
@@ -907,12 +939,15 @@ pub(super) fn removal_failure(err: &io::Error) -> RemoveError {
 }
 
 fn failure_message(code: i32, detail: &dyn std::fmt::Display) -> RemoveError {
-    RemoveError::Failed(match code {
+    refused(match code {
         2 | 3 => return RemoveError::Missing,
-        5 => "Windows refuse de le supprimer : il est protégé, ou un programme s'en sert.".to_owned(),
-        32 | 33 => "Un programme s'en sert. Fermez-le, puis réessayez.".to_owned(),
-        145 => "Une partie de ce dossier n'a pas pu être supprimée. Actualisez avec F5 pour voir ce qui reste.".to_owned(),
-        _ => format!("Windows n'a pas pu le supprimer : {detail}"),
+        5 => t!(
+            "Windows refuse de le supprimer : il est protégé, ou un programme s'en sert.",
+            "Windows refuses to delete it: it is protected, or a program is using it."
+        ),
+        32 | 33 => t!("Un programme s'en sert. Fermez-le, puis réessayez.", "A program is using it. Close that program, then try again."),
+        145 => super::left_behind(),
+        _ => return RemoveError::Failed(tf!("Windows n'a pas pu le supprimer : {detail}", "Windows could not delete it: {detail}")),
     })
 }
 
@@ -1207,7 +1242,7 @@ mod tests {
         let (kept, dotted) = (dir.join("nom"), dir.join("nom."));
         std::fs::write(&kept, b"garde").unwrap();
         std::fs::write(exact_path(&dotted), b"x").unwrap();
-        assert!(shell_action(ShellAction::Open, &dotted).is_err_and(|m| m.contains("point")), "« nom » ne s'ouvre pas à sa place");
+        assert!(matches!(shell_action(ShellAction::Open, &dotted), Err(ShellError::Failed(m)) if m.contains("point")), "« nom » ne s'ouvre pas à sa place");
         // La Corbeille le confondrait avec « nom » : elle le refuse, sans rien toucher.
         assert_eq!(remove(Removal::Recycle, &dotted, false), Err(RemoveError::NoBin));
         assert_eq!(remove(Removal::Erase, &dotted, false), Ok(Removal::Erase));
@@ -1232,7 +1267,7 @@ mod tests {
         std::fs::write(dir.join("photos.cmd"), "@echo off\r\necho lance > \"%~dp0marque.txt\"\r\n").unwrap();
         // Un verbe qui n'existe pas : le Shell cherche l'élément, échoue, et n'ouvre rien à l'écran.
         assert!(execute(&dir.join("photos"), Some("verbe-inconnu")).is_err());
-        assert!(shell_action(ShellAction::OpenFolder, &dir.join("photos.cmd")).is_err_and(|m| m.contains("plus un dossier")));
+        assert!(matches!(shell_action(ShellAction::OpenFolder, &dir.join("photos.cmd")), Err(ShellError::Failed(m)) if m.contains("plus un dossier")));
         assert!(is_dangerous_type("exe") && !is_dangerous_type("txt") && !is_dangerous_type(""));
         // L'identifiant est bien celui du dossier, et non celui du script.
         let item = ItemId::of(&dir.join("photos")).unwrap();

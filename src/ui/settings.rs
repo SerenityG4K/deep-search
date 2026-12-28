@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::{self, Lang};
 use crate::platform;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -15,9 +16,30 @@ pub enum ThemeChoice {
     Light,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LanguageChoice {
+    /// Celle du système, ou l'anglais si l'application ne la parle pas.
+    #[default]
+    System,
+    French,
+    English,
+}
+
+impl LanguageChoice {
+    /// Fait parler cette langue à toute l'application.
+    pub fn apply(self) {
+        lang::set(match self {
+            LanguageChoice::System => lang::of_system(),
+            LanguageChoice::French => Lang::French,
+            LanguageChoice::English => Lang::English,
+        });
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub language: LanguageChoice,
     pub theme: ThemeChoice,
     pub hide_hidden: bool,
     pub show_preview: bool,
@@ -36,6 +58,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            language: LanguageChoice::System,
             theme: ThemeChoice::System,
             hide_hidden: false,
             show_preview: true,
@@ -88,11 +111,13 @@ mod tests {
         let p = temp("a");
         let mut s = Settings::default();
         s.theme = ThemeChoice::Light;
+        s.language = LanguageChoice::English;
         s.excluded.push("D:\\jeux".to_owned());
         s.save(&p).unwrap();
         let back = Settings::load(&p);
         std::fs::remove_file(&p).unwrap();
         assert_eq!(back.theme, ThemeChoice::Light);
+        assert_eq!(back.language, LanguageChoice::English);
         assert_eq!(back.excluded, ["D:\\jeux"]);
         assert!(Settings::load(Path::new("Z:\\rien.json")).show_preview);
     }
@@ -117,5 +142,6 @@ mod tests {
         let s = Settings::load(&p);
         std::fs::remove_file(&p).unwrap();
         assert_eq!(s.theme, ThemeChoice::Dark);
+        assert_eq!(s.language, LanguageChoice::System, "absente des réglages d'une version passée");
     }
 }

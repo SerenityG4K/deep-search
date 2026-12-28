@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use deep_search::engine::content;
 use deep_search::engine::service::unix_now;
-use deep_search::{platform, ui};
+use deep_search::{platform, tf, ui};
 
 /// Consigne chaque panique dans un journal local, sans contenu de fichier.
 fn install_panic_log() {
@@ -45,8 +45,9 @@ fn main() -> ExitCode {
     match ui::run(query) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            let text = format!(
-                "Deep Search n'a pas pu ouvrir sa fenêtre : aucun moteur graphique disponible.\n\nDétail : {message}\n\nMettez à jour le pilote de votre carte graphique, puis relancez."
+            let text = tf!(
+                "Deep Search n'a pas pu ouvrir sa fenêtre : aucun moteur graphique disponible.\n\nDétail : {message}\n\nMettez à jour le pilote de votre carte graphique, puis relancez.",
+                "Deep Search could not open its window: no graphics driver is available.\n\nDetails: {message}\n\nUpdate the driver of your graphics card, then try again."
             );
             // Lancé d'un terminal, ou sans bureau pour montrer une fenêtre.
             eprintln!("{text}");

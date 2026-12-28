@@ -93,16 +93,19 @@ impl Gone {
     }
 
     /// Ce que l'en-tête en dit, et ce qu'il faut savoir de plus.
-    pub(super) fn summary(&self) -> Option<(String, &'static str)> {
+    pub(super) fn summary(&self) -> Option<(String, String)> {
         if self.removed.is_empty() {
             return None;
         }
         let help = if self.removed.iter().any(|r| r.how == Removal::Recycle) {
-            "La place sera libérée quand vous viderez la Corbeille. F5 recalcule la carte sans ces éléments."
+            tf!(
+                "La place sera libérée quand vous viderez la Corbeille. F5 recalcule la carte sans ces éléments.",
+                "The space will be freed when you empty the {BIN}. F5 recalculates the map without these items."
+            )
         } else {
-            "F5 recalcule la carte sans ces éléments."
+            t!("F5 recalcule la carte sans ces éléments.", "F5 recalculates the map without these items.").to_owned()
         };
-        Some((format!("{} supprimés", format_size(self.size())), help))
+        Some((tf!("{} supprimés", "{} deleted", format_size(self.size())), help))
     }
 
     pub(super) fn clear(&mut self) {
@@ -126,39 +129,57 @@ pub(super) struct Ask {
 }
 
 impl Ask {
-    fn heading(&self) -> &'static str {
+    fn heading(&self) -> String {
         match (self.how, self.is_dir) {
-            (Removal::Erase, _) => "Supprimer définitivement ?",
-            (Removal::Recycle, true) => "Mettre ce dossier à la Corbeille ?",
-            (Removal::Recycle, false) => "Supprimer aussi de votre espace en ligne ?",
+            (Removal::Erase, _) => t!("Supprimer définitivement ?", "Delete for good?").to_owned(),
+            (Removal::Recycle, true) => tf!("Mettre ce dossier à la Corbeille ?", "Move this folder to the {BIN}?"),
+            (Removal::Recycle, false) => {
+                t!("Supprimer aussi de votre espace en ligne ?", "Delete it from your online storage too?").to_owned()
+            }
         }
     }
 
     fn explanation(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.refused {
-            parts.push("La Corbeille ne peut pas le garder : il est trop gros pour elle, ou ce lecteur n'en a pas.".to_owned());
+            parts.push(tf!(
+                "La Corbeille ne peut pas le garder : il est trop gros pour elle, ou ce lecteur n'en a pas.",
+                "The {BIN} cannot keep it: it is too big, or this drive has none."
+            ));
         }
         if self.is_dir {
-            parts.push(format!("Il contient {}, {} en tout.", plural(self.files, "fichier", "fichiers"), format_size(self.size)));
+            parts.push(tf!("Il contient {}, {} en tout.", "It contains {}, {} in all.", plural(self.files, FILES), format_size(self.size)));
         }
         if self.online {
             parts.push(
                 if self.is_dir {
-                    "Certains ne sont qu'en ligne : ils disparaîtront aussi de vos autres appareils."
+                    t!(
+                        "Certains ne sont qu'en ligne : ils disparaîtront aussi de vos autres appareils.",
+                        "Some are only online: they will disappear from your other devices too."
+                    )
                 } else {
-                    "Ce fichier n'est qu'en ligne : il disparaîtra aussi de vos autres appareils."
+                    t!(
+                        "Ce fichier n'est qu'en ligne : il disparaîtra aussi de vos autres appareils.",
+                        "This file is only online: it will disappear from your other devices too."
+                    )
                 }
                 .to_owned(),
             );
         }
         match self.how {
-            Removal::Erase => parts.push("Vous ne pourrez pas le récupérer.".to_owned()),
-            Removal::Recycle if self.is_dir => parts.push("Vous pourrez le restaurer depuis la Corbeille.".to_owned()),
+            Removal::Erase => parts.push(t!("Vous ne pourrez pas le récupérer.", "You will not be able to get it back.").to_owned()),
+            Removal::Recycle if self.is_dir => {
+                parts.push(tf!("Vous pourrez le restaurer depuis la Corbeille.", "You can restore it from the {BIN}."));
+            }
             Removal::Recycle => {}
         }
         parts.join(" ")
     }
+}
+
+/// Le libellé de l'action, partout le même.
+pub(super) fn to_bin() -> String {
+    tf!("Mettre à la Corbeille", "Move to the {BIN}")
 }
 
 impl App {
@@ -228,7 +249,7 @@ impl App {
         let how = match result {
             Ok(how) => how,
             Err(RemoveError::Missing) => {
-                self.toast(format!("« {short} » n'était déjà plus là."), false);
+                self.toast(tf!("« {short} » n'était déjà plus là.", "“{short}” was already gone."), false);
                 Removal::Erase
             }
             Err(RemoveError::NoBin) => {
@@ -239,7 +260,7 @@ impl App {
                 return;
             }
             Err(RemoveError::Failed(message)) => {
-                self.toast(format!("« {short} » : {message}"), true);
+                self.toast(tf!("« {short} » : {message}", "“{short}”: {message}"), true);
                 return;
             }
         };
@@ -248,8 +269,11 @@ impl App {
             self.space.gone.mark(&folder.tree, Removed { path, is_dir, how, size, since })
         });
         if !shown {
-            let place = if how == Removal::Recycle { "est dans la Corbeille" } else { "est supprimé" };
-            self.toast(format!("« {short} » {place}."), false);
+            let text = match how {
+                Removal::Recycle => tf!("« {short} » est dans la Corbeille.", "“{short}” is in the {BIN}."),
+                Removal::Erase => tf!("« {short} » est supprimé.", "“{short}” is deleted."),
+            };
+            self.toast(text, false);
         }
     }
 
@@ -271,14 +295,14 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
-                let cancel_btn = action_button(ui, None, "Annuler", false, &pal);
+                let cancel_btn = action_button(ui, None, t!("Annuler", "Cancel"), false, &pal);
                 if !ask.focus_set {
                     cancel_btn.request_focus();
                     ask.focus_set = true;
                 }
                 cancel = cancel_btn.clicked();
-                let label = if ask.how == Removal::Erase { "Supprimer définitivement" } else { "Mettre à la Corbeille" };
-                accept = action_button(ui, Some(icons::TRASH), label, false, &pal).clicked();
+                let label = if ask.how == Removal::Erase { t!("Supprimer définitivement", "Delete for good").to_owned() } else { to_bin() };
+                accept = action_button(ui, Some(icons::TRASH), &label, false, &pal).clicked();
             });
         });
         if accept {

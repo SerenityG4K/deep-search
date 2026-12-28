@@ -1,6 +1,6 @@
 [package]
 name = "deep_search"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Instant, typo-tolerant file finder and disk space map for Windows and Linux"
@@ -60,6 +60,7 @@ windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] 
 windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Storage_FileSystem",

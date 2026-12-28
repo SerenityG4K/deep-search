@@ -12,6 +12,8 @@ use time::{Date, Duration, Month, OffsetDateTime, Time, UtcOffset};
 
 use super::lexicon::{self, Kind, KindSet, Meaning};
 use super::text::fold;
+use crate::lang::{self, Both, Noun};
+use crate::{t, tf};
 
 /// Longueur maximale d'une requête. Au-delà, le texte est tronqué.
 pub const MAX_QUERY_BYTES: usize = 512;
@@ -22,7 +24,7 @@ const REGEX_SIZE_LIMIT: usize = 1 << 20;
 #[derive(Clone, Debug)]
 pub struct KnownFolder {
     pub names: &'static [&'static str],
-    pub label: &'static str,
+    pub label: Both,
     /// Chemin replié.
     pub path: String,
 }
@@ -370,9 +372,9 @@ fn parse_size_expr(v: &str) -> Option<(u64, u64)> {
     Some((exact, exact))
 }
 
-/// Taille lisible : `1,5 Mo`.
+/// Taille lisible : `1,5 Mo`, ou `1.5 MB` en anglais.
 pub fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["o", "Ko", "Mo", "Go", "To"];
+    const UNITS: [Both; 5] = [Both("o", "B"), Both("Ko", "KB"), Both("Mo", "MB"), Both("Go", "GB"), Both("To", "TB")];
     let mut v = bytes as f64;
     let mut u = 0;
     while v >= 1024.0 && u < UNITS.len() - 1 {
@@ -380,9 +382,9 @@ pub fn format_size(bytes: u64) -> String {
         u += 1;
     }
     if u == 0 || v >= 100.0 || v.fract() < 0.05 {
-        format!("{v:.0} {}", UNITS[u])
+        format!("{v:.0} {}", UNITS[u].text())
     } else {
-        format!("{v:.1} {}", UNITS[u]).replace('.', ",")
+        format!("{} {}", lang::decimal(format!("{v:.1}")), UNITS[u].text())
     }
 }
 
@@ -412,19 +414,33 @@ fn month_of(word: &str) -> Option<Month> {
 fn month_name(m: Month) -> &'static str {
     use Month::*;
     match m {
-        January => "janvier",
-        February => "février",
-        March => "mars",
-        April => "avril",
-        May => "mai",
-        June => "juin",
-        July => "juillet",
-        August => "août",
-        September => "septembre",
-        October => "octobre",
-        November => "novembre",
-        December => "décembre",
+        January => t!("janvier", "January"),
+        February => t!("février", "February"),
+        March => t!("mars", "March"),
+        April => t!("avril", "April"),
+        May => t!("mai", "May"),
+        June => t!("juin", "June"),
+        July => t!("juillet", "July"),
+        August => t!("août", "August"),
+        September => t!("septembre", "September"),
+        October => t!("octobre", "October"),
+        November => t!("novembre", "November"),
+        December => t!("décembre", "December"),
     }
+}
+
+/// « de mars 2024 », mais « d'avril 2024 ».
+fn from_month(m: Month, y: i32) -> String {
+    let name = month_name(m);
+    match m {
+        Month::April | Month::August | Month::October => tf!("d'{name} {y}", "from {name} {y}"),
+        _ => tf!("de {name} {y}", "from {name} {y}"),
+    }
+}
+
+fn from_day(d: u8, m: Month, y: i32) -> String {
+    let name = month_name(m);
+    tf!("du {d} {name} {y}", "from {name} {d}, {y}")
 }
 
 fn weekday_of(word: &str) -> Option<u8> {
@@ -438,6 +454,18 @@ fn weekday_of(word: &str) -> Option<u8> {
         "dimanche" | "sunday" => 6,
         _ => return None,
     })
+}
+
+fn weekday_name(day: u8) -> &'static str {
+    match day {
+        0 => t!("lundi", "Monday"),
+        1 => t!("mardi", "Tuesday"),
+        2 => t!("mercredi", "Wednesday"),
+        3 => t!("jeudi", "Thursday"),
+        4 => t!("vendredi", "Friday"),
+        5 => t!("samedi", "Saturday"),
+        _ => t!("dimanche", "Sunday"),
+    }
 }
 
 fn number_word(word: &str) -> Option<i64> {
@@ -539,13 +567,27 @@ impl Clock {
 }
 
 fn plural_span(span: Span, n: i64) -> String {
-    let word = match span {
-        Span::Day => if n > 1 { "jours" } else { "jour" },
-        Span::Week => if n > 1 { "semaines" } else { "semaine" },
-        Span::Month => "mois",
-        Span::Year => if n > 1 { "ans" } else { "an" },
+    let unit = match span {
+        Span::Day => Noun(Both("jour", "day"), Both("jours", "days")),
+        Span::Week => Noun(Both("semaine", "week"), Both("semaines", "weeks")),
+        Span::Month => Noun(Both("mois", "month"), Both("mois", "months")),
+        Span::Year => Noun(Both("an", "year"), Both("ans", "years")),
     };
-    format!("{n} {word}")
+    format!("{n} {}", unit.agreed(n.unsigned_abs()))
+}
+
+/// « des 7 derniers jours », « des 3 dernières semaines ».
+fn from_last(span: Span, n: i64) -> String {
+    match (span, n) {
+        (Span::Day, 1) => t!("du dernier jour", "from the last day").to_owned(),
+        (Span::Week, 1) => t!("des 7 derniers jours", "from the last 7 days").to_owned(),
+        (Span::Month, 1) => t!("des 30 derniers jours", "from the last 30 days").to_owned(),
+        (Span::Year, 1) => t!("des 12 derniers mois", "from the last 12 months").to_owned(),
+        (Span::Day, _) => tf!("des {n} derniers jours", "from the last {n} days"),
+        (Span::Week, _) => tf!("des {n} dernières semaines", "from the last {n} weeks"),
+        (Span::Month, _) => tf!("des {n} derniers mois", "from the last {n} months"),
+        (Span::Year, _) => tf!("des {n} dernières années", "from the last {n} years"),
+    }
 }
 
 /// Résultat de la lecture d'une expression de date.
@@ -595,12 +637,12 @@ fn try_date(w: &[&str], i: usize, clock: &Clock) -> Option<DateHit> {
     let today = clock.today;
 
     match a {
-        "aujourd'hui" | "aujourdhui" | "today" => return hard(1, clock.day(today), "d'aujourd'hui"),
-        "hier" | "yesterday" => return hard(1, clock.day(today - Duration::days(1)), "d'hier"),
-        "avant-hier" => return hard(1, clock.day(today - Duration::days(2)), "d'avant-hier"),
-        "avant" if b == "hier" => return hard(2, clock.day(today - Duration::days(2)), "d'avant-hier"),
+        "aujourd'hui" | "aujourdhui" | "today" => return hard(1, clock.day(today), t!("d'aujourd'hui", "from today")),
+        "hier" | "yesterday" => return hard(1, clock.day(today - Duration::days(1)), t!("d'hier", "from yesterday")),
+        "avant-hier" => return hard(1, clock.day(today - Duration::days(2)), t!("d'avant-hier", "from two days ago")),
+        "avant" if b == "hier" => return hard(2, clock.day(today - Duration::days(2)), t!("d'avant-hier", "from two days ago")),
         "recent" | "recents" | "recente" | "recentes" | "recemment" | "recently" => {
-            return hard(1, (clock.at(today - Duration::days(30)), clock.end()), "des 30 derniers jours");
+            return hard(1, (clock.at(today - Duration::days(30)), clock.end()), t!("des 30 derniers jours", "from the last 30 days"));
         }
         _ => {}
     }
@@ -619,22 +661,23 @@ fn try_date(w: &[&str], i: usize, clock: &Clock) -> Option<DateHit> {
     let last_year = clock.year(today.year() - 1)?;
 
     match (a, b) {
-        ("ce", "matin") => return hard(2, clock.day(today), "d'aujourd'hui"),
-        ("cette", "nuit") => return hard(2, clock.day(today), "d'aujourd'hui"),
-        ("cette", "semaine") | ("this", "week") => return hard(2, this_week, "de cette semaine"),
+        ("ce", "matin") | ("cette", "nuit") | ("this", "morning") => {
+            return hard(2, clock.day(today), t!("d'aujourd'hui", "from today"));
+        }
+        ("cette", "semaine") | ("this", "week") => return hard(2, this_week, t!("de cette semaine", "from this week")),
         ("semaine", "derniere" | "passee") | ("derniere", "semaine") | ("last", "week") => {
-            return hard(2, last_week, "de la semaine dernière");
+            return hard(2, last_week, t!("de la semaine dernière", "from last week"));
         }
         ("ce", "mois" | "mois-ci") | ("this", "month") => {
             let extra = usize::from(b == "mois" && c == "ci");
-            return hard(2 + extra, this_month, "de ce mois-ci");
+            return hard(2 + extra, this_month, t!("de ce mois-ci", "from this month"));
         }
         ("mois", "dernier" | "passe") | ("dernier", "mois") | ("last", "month") => {
-            return hard(2, last_month, "du mois dernier");
+            return hard(2, last_month, t!("du mois dernier", "from last month"));
         }
-        ("cette", "annee") | ("this", "year") => return hard(2, this_year, "de cette année"),
+        ("cette", "annee") | ("this", "year") => return hard(2, this_year, t!("de cette année", "from this year")),
         ("annee", "derniere" | "passee") | ("an", "dernier" | "passe") | ("derniere", "annee") | ("last", "year") => {
-            return hard(2, last_year, "de l'an dernier");
+            return hard(2, last_year, t!("de l'an dernier", "from last year"));
         }
         _ => {}
     }
@@ -652,13 +695,13 @@ fn try_date(w: &[&str], i: usize, clock: &Clock) -> Option<DateHit> {
         };
         let center = today - Duration::days(days);
         let range = (clock.at(center - Duration::days(margin)), clock.at(center + Duration::days(margin + 1)));
-        return hard(5, range, format!("d'il y a {}", plural_span(span, n)));
+        return hard(5, range, tf!("d'il y a {}", "from {} ago", plural_span(span, n)));
     }
     if let (Some(n), Some(span)) = (number_word(a), span_of(b)) {
         if c == "ago" {
             let days = Clock::span_days(span, n);
             let center = today - Duration::days(days);
-            return hard(3, clock.day(center), format!("d'il y a {}", plural_span(span, n)));
+            return hard(3, clock.day(center), tf!("d'il y a {}", "from {} ago", plural_span(span, n)));
         }
         // « 7 derniers jours » se lit à partir du nombre.
     }
@@ -666,73 +709,75 @@ fn try_date(w: &[&str], i: usize, clock: &Clock) -> Option<DateHit> {
     // « les 7 derniers jours », « last 7 days », « depuis 3 semaines »
     if let (Some(n), "derniers" | "dernieres", Some(span)) = (number_word(a), b, span_of(c)) {
         let from = today - Duration::days(Clock::span_days(span, n));
-        return hard(3, (clock.at(from), clock.end()), format!("des {} derniers", plural_span(span, n)));
+        return hard(3, (clock.at(from), clock.end()), from_last(span, n));
     }
     if matches!(a, "last" | "past") {
         if let (Some(n), Some(span)) = (number_word(b), span_of(c)) {
             let from = today - Duration::days(Clock::span_days(span, n));
-            return hard(3, (clock.at(from), clock.end()), format!("des {} derniers", plural_span(span, n)));
+            return hard(3, (clock.at(from), clock.end()), from_last(span, n));
         }
     }
     if matches!(a, "depuis" | "since") {
         if let (Some(n), Some(span)) = (number_word(b), span_of(c)) {
             let from = today - Duration::days(Clock::span_days(span, n));
-            return hard(3, (clock.at(from), clock.end()), format!("depuis {}", plural_span(span, n)));
+            return hard(3, (clock.at(from), clock.end()), from_last(span, n));
         }
         if let Some(wd) = weekday_of(b) {
             let back = (today.weekday().number_days_from_monday() as i64 - wd as i64).rem_euclid(7);
             let from = today - Duration::days(back);
-            return hard(2, (clock.at(from), clock.end()), format!("depuis {b}"));
+            return hard(2, (clock.at(from), clock.end()), tf!("depuis {}", "since {}", weekday_name(wd)));
         }
         if let Some(y) = is_year(b) {
-            return hard(2, (clock.year(y)?.0, clock.end()), format!("depuis {y}"));
+            return hard(2, (clock.year(y)?.0, clock.end()), tf!("depuis {y}", "since {y}"));
         }
     }
     if matches!(a, "avant" | "before") {
         if let Some(y) = is_year(b) {
-            return hard(2, (0, clock.year(y)?.0), format!("d'avant {y}"));
+            return hard(2, (0, clock.year(y)?.0), tf!("d'avant {y}", "from before {y}"));
         }
     }
     if matches!(a, "apres" | "after") {
         if let Some(y) = is_year(b) {
-            return hard(2, (clock.year(y)?.1, clock.end()), format!("d'après {y}"));
+            return hard(2, (clock.year(y)?.1, clock.end()), tf!("d'après {y}", "from after {y}"));
         }
     }
-    // « lundi dernier »
-    if let (Some(wd), "dernier" | "passe") = (weekday_of(a), b) {
+    // « lundi dernier », « last monday »
+    let past_day = match (a, b) {
+        (day, "dernier" | "passe") | ("last", day) => weekday_of(day),
+        _ => None,
+    };
+    if let Some(wd) = past_day {
         let back = (today.weekday().number_days_from_monday() as i64 - wd as i64).rem_euclid(7);
         let back = if back == 0 { 7 } else { back };
-        return hard(2, clock.day(today - Duration::days(back)), format!("de {a} dernier"));
+        return hard(2, clock.day(today - Duration::days(back)), tf!("de {} dernier", "from last {}", weekday_name(wd)));
     }
 
-    // « 15 mars 2024 », « mars 2024 », « en mars »
-    if let (Ok(d), Some(m), Some(y)) = (a.parse::<u8>(), month_of(b), is_year(c)) {
+    // « 15 mars 2024 » ou « march 15 2024 », « mars 2024 », « en mars »
+    let (day, month) = if month_of(a).is_some() { (b, a) } else { (a, b) };
+    if let (Ok(d), Some(m), Some(y)) = (day.parse::<u8>(), month_of(month), is_year(c)) {
         if let Ok(date) = Date::from_calendar_date(y, m, d) {
             let iso = format!("{y:04}-{:02}-{d:02}", m as u8);
             let compact = format!("{y:04}{:02}{d:02}", m as u8);
-            return soft(3, clock.day(date), format!("du {d} {} {y}", month_name(m)), vec![iso, compact]);
+            return soft(3, clock.day(date), from_day(d, m, y), vec![iso, compact]);
         }
     }
     if let (Some(m), Some(y)) = (month_of(a), is_year(b)) {
         let forms = vec![format!("{y:04}-{:02}", m as u8), format!("{y:04}{:02}", m as u8)];
-        let label = format!("de {} {y}", month_name(m));
-        return soft(2, clock.month(y, m)?, label, forms);
+        return soft(2, clock.month(y, m)?, from_month(m, y), forms);
     }
-    if a == "en" {
+    if matches!(a, "en" | "in") {
         if let Some(m) = month_of(b) {
             if let Some(y) = is_year(c) {
-                let label = format!("de {} {y}", month_name(m));
-                return hard(3, clock.month(y, m)?, label);
+                return hard(3, clock.month(y, m)?, from_month(m, y));
             }
             let y = if (m as u8) <= today.month() as u8 { today.year() } else { today.year() - 1 };
-            let label = format!("de {} {y}", month_name(m));
-            return hard(2, clock.month(y, m)?, label);
+            return hard(2, clock.month(y, m)?, from_month(m, y));
         }
     }
 
     // Année seule, et dates chiffrées : elles figurent souvent dans les noms.
     if let Some(y) = is_year(a) {
-        return soft(1, clock.year(y)?, format!("de {y}"), vec![a.to_owned()]);
+        return soft(1, clock.year(y)?, tf!("de {y}", "from {y}"), vec![a.to_owned()]);
     }
     if let Some((y, m, d)) = parse_numeric_date(a) {
         let month = Month::try_from(m).ok()?;
@@ -745,11 +790,11 @@ fn try_date(w: &[&str], i: usize, clock: &Clock) -> Option<DateHit> {
                     format!("{d:02}-{m:02}-{y:04}"),
                     format!("{d:02}_{m:02}_{y:04}"),
                 ];
-                soft(1, clock.day(date), format!("du {d} {} {y}", month_name(month)), forms)
+                soft(1, clock.day(date), from_day(d, month, y), forms)
             }
             None => {
                 let forms = vec![format!("{y:04}-{m:02}"), format!("{y:04}{m:02}")];
-                soft(1, clock.month(y, month)?, format!("de {} {y}", month_name(month)), forms)
+                soft(1, clock.month(y, month)?, from_month(month, y), forms)
             }
         };
     }
@@ -762,20 +807,20 @@ fn parse_date_expr(value: &str, clock: &Clock) -> Option<((u32, u32), String)> {
     if let Some((a, b)) = v.split_once("..") {
         let from = single_date(a, clock)?.0;
         let to = single_date(b, clock)?.1;
-        return Some(((from, to), format!("entre {a} et {b}")));
+        return Some(((from, to), tf!("entre {a} et {b}", "between {a} and {b}")));
     }
     if let Some(r) = v.strip_prefix(">=").or_else(|| v.strip_prefix('>')) {
-        return Some(((single_date(r, clock)?.0, clock.end()), format!("depuis {r}")));
+        return Some(((single_date(r, clock)?.0, clock.end()), tf!("depuis {r}", "since {r}")));
     }
     if let Some(r) = v.strip_prefix("<=").or_else(|| v.strip_prefix('<')) {
-        return Some(((0, single_date(r, clock)?.0), format!("d'avant {r}")));
+        return Some(((0, single_date(r, clock)?.0), tf!("d'avant {r}", "from before {r}")));
     }
     // Forme courte `7j`, `2sem`, `3mois`, `1an`, ou `7d`, `2w`, `1y` : les N dernières unités.
     let split = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
     if split > 0 && split < v.len() {
         if let (Ok(n), Some(span)) = (v[..split].parse::<i64>(), short_span(&v[split..])) {
             let from = clock.today - Duration::days(Clock::span_days(span, n));
-            return Some(((clock.at(from), clock.end()), format!("des {} derniers", plural_span(span, n))));
+            return Some(((clock.at(from), clock.end()), from_last(span, n)));
         }
     }
     let words: Vec<&str> = v.split_whitespace().collect();
@@ -808,6 +853,18 @@ struct SizeHit {
     label: String,
 }
 
+fn larger_than(bytes: u64) -> String {
+    tf!("de plus de {}", "over {}", format_size(bytes))
+}
+
+fn smaller_than(bytes: u64) -> String {
+    tf!("de moins de {}", "under {}", format_size(bytes))
+}
+
+fn size_between(low: u64, high: u64) -> String {
+    tf!("entre {} et {}", "between {} and {}", format_size(low), format_size(high))
+}
+
 fn number_and_unit(w: &[&str], i: usize) -> Option<(u64, usize)> {
     let a = w.get(i).copied().unwrap_or("");
     if let Some(bytes) = parse_size_token(a, true) {
@@ -823,22 +880,22 @@ fn try_size(w: &[&str], i: usize) -> Option<SizeHit> {
     let (a, b) = (at(i), at(i + 1));
 
     let prefix = match (a, b) {
-        ("plus", "de" | "que") | ("more", "than") | ("over", _) | ("superieur", _) => {
+        ("plus", "de" | "que") | ("more" | "larger" | "bigger" | "greater", "than") | ("over", _) | ("superieur", _) => {
             let skip = if a == "over" { 1 } else { 2 };
             let (v, n) = number_and_unit(w, i + skip)?;
             return Some(SizeHit {
                 consumed: skip + n,
                 range: (v, u64::MAX),
-                label: format!("de plus de {}", format_size(v)),
+                label: larger_than(v),
             });
         }
-        ("moins", "de" | "que") | ("less", "than") | ("under", _) | ("inferieur", _) => {
+        ("moins", "de" | "que") | ("less" | "smaller", "than") | ("under", _) | ("inferieur", _) => {
             let skip = if a == "under" { 1 } else { 2 };
             let (v, n) = number_and_unit(w, i + skip)?;
             return Some(SizeHit {
                 consumed: skip + n,
                 range: (0, v),
-                label: format!("de moins de {}", format_size(v)),
+                label: smaller_than(v),
             });
         }
         _ => a,
@@ -859,7 +916,7 @@ fn try_size(w: &[&str], i: usize) -> Option<SizeHit> {
             return Some(SizeHit {
                 consumed: 3 + n,
                 range: (lo, high),
-                label: format!("entre {} et {}", format_size(lo), format_size(high)),
+                label: size_between(lo, high),
             });
         }
     }
@@ -874,43 +931,52 @@ fn try_size(w: &[&str], i: usize) -> Option<SizeHit> {
             (parse_size_token(rest, true)?, 1)
         };
         return Some(if greater {
-            SizeHit { consumed: used, range: (v, u64::MAX), label: format!("de plus de {}", format_size(v)) }
+            SizeHit { consumed: used, range: (v, u64::MAX), label: larger_than(v) }
         } else {
-            SizeHit { consumed: used, range: (0, v), label: format!("de moins de {}", format_size(v)) }
+            SizeHit { consumed: used, range: (0, v), label: smaller_than(v) }
         });
     }
     None
 }
 
-fn try_sort(w: &[&str], i: usize) -> Option<(usize, SortKey, &'static str)> {
+/// Un ordre, tel qu'il se lit à la fin de la reformulation.
+fn order_label(key: SortKey) -> &'static str {
+    match key {
+        SortKey::DateDesc => t!("du plus récent au plus ancien", "newest first"),
+        SortKey::DateAsc => t!("du plus ancien au plus récent", "oldest first"),
+        SortKey::SizeDesc => t!("du plus gros au plus petit", "largest first"),
+        SortKey::SizeAsc => t!("du plus petit au plus gros", "smallest first"),
+        SortKey::NameAsc => t!("par nom", "by name"),
+        SortKey::Relevance => t!("par pertinence", "by relevance"),
+    }
+}
+
+fn try_sort(w: &[&str], i: usize) -> Option<(usize, SortKey)> {
     let at = |k: usize| w.get(k).copied().unwrap_or("");
     let (a, b) = (at(i), at(i + 1));
-    let key = |word: &str| -> Option<(SortKey, &'static str)> {
+    let key = |word: &str| -> Option<SortKey> {
         Some(match word {
             "gros" | "grosse" | "grosses" | "lourd" | "lourds" | "lourde" | "lourdes" | "volumineux" | "volumineuse"
-            | "volumineuses" => (SortKey::SizeDesc, "du plus gros au plus petit"),
-            "petit" | "petits" | "petite" | "petites" | "legers" | "legeres" => {
-                (SortKey::SizeAsc, "du plus petit au plus gros")
-            }
+            | "volumineuses" => SortKey::SizeDesc,
+            "petit" | "petits" | "petite" | "petites" | "legers" | "legeres" => SortKey::SizeAsc,
             "recent" | "recents" | "recente" | "recentes" | "nouveau" | "nouveaux" | "nouvelle" | "nouvelles" => {
-                (SortKey::DateDesc, "du plus récent au plus ancien")
+                SortKey::DateDesc
             }
-            "ancien" | "anciens" | "ancienne" | "anciennes" | "vieux" | "vieille" | "vieilles" => {
-                (SortKey::DateAsc, "du plus ancien au plus récent")
-            }
+            "ancien" | "anciens" | "ancienne" | "anciennes" | "vieux" | "vieille" | "vieilles" => SortKey::DateAsc,
             _ => return None,
         })
     };
     if a == "plus" {
-        if let Some((k, label)) = key(b) {
-            return Some((2, k, label));
+        if let Some(k) = key(b) {
+            return Some((2, k));
         }
     }
     Some(match a {
-        "biggest" | "largest" => (1, SortKey::SizeDesc, "du plus gros au plus petit"),
-        "smallest" => (1, SortKey::SizeAsc, "du plus petit au plus gros"),
-        "newest" | "latest" => (1, SortKey::DateDesc, "du plus récent au plus ancien"),
-        "oldest" => (1, SortKey::DateAsc, "du plus ancien au plus récent"),
+        "most" if b == "recent" => (2, SortKey::DateDesc),
+        "biggest" | "largest" => (1, SortKey::SizeDesc),
+        "smallest" => (1, SortKey::SizeAsc),
+        "newest" | "latest" => (1, SortKey::DateDesc),
+        "oldest" => (1, SortKey::DateAsc),
         _ => return None,
     })
 }
@@ -1001,7 +1067,7 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
         let t = &toks[i];
         if t.negated {
             q.excludes.push(t.folded.clone());
-            notes.excluded.push((format!("« {} »", t.raw), ReadingAction::Remove(t.span.clone())));
+            notes.excluded.push((quoted(&t.raw), ReadingAction::Remove(t.span.clone())));
             i += 1;
             continue;
         }
@@ -1020,7 +1086,7 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
 
         // Chemins et lecteurs.
         if let Some(path) = drive_path(word) {
-            let label = format!("dans {}", t.raw.trim_end_matches('\\'));
+            let label = in_place(t.raw.trim_end_matches('\\'));
             notes.place.push((label, ReadingAction::Remove(t.span.clone())));
             q.in_paths.push(path);
             i += 1;
@@ -1032,14 +1098,14 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
             if let Some(ext) = word.strip_prefix("*.") {
                 if !ext.contains(['*', '?']) {
                     q.exts.push(ext.to_owned());
-                    notes.subject.push((format!("des .{ext}"), ReadingAction::Remove(t.span.clone())));
+                    notes.subject.push((with_extension(ext), ReadingAction::Remove(t.span.clone())));
                     i += 1;
                     continue;
                 }
             }
             if let Some(regex) = glob_to_regex(word) {
                 q.patterns.push(NamePattern { regex, on_folded: true });
-                notes.place.push((format!("nommés « {} »", t.raw), ReadingAction::Remove(t.span.clone())));
+                notes.place.push((tf!("nommés {}", "named {}", quoted(&t.raw)), ReadingAction::Remove(t.span.clone())));
                 notes.interpreted = true;
                 i += 1;
                 continue;
@@ -1050,16 +1116,16 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
         if let Some(ext) = word.strip_prefix('.') {
             if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 q.exts.push(ext.to_owned());
-                notes.subject.push((format!("des .{ext}"), ReadingAction::Remove(t.span.clone())));
+                notes.subject.push((with_extension(ext), ReadingAction::Remove(t.span.clone())));
                 i += 1;
                 continue;
             }
         }
 
         if !ctx.strict {
-            if let Some((n, key, label)) = try_sort(&words, i) {
+            if let Some((n, key)) = try_sort(&words, i) {
                 q.sort = Some(key);
-                notes.sort.push((label.to_owned(), ReadingAction::Remove(span_of_toks(&toks, i, n))));
+                notes.sort.push((order_label(key).to_owned(), ReadingAction::Remove(span_of_toks(&toks, i, n))));
                 notes.interpreted = true;
                 if matches!(key, SortKey::SizeDesc | SortKey::SizeAsc) && !q.terms.is_empty() {
                     // Le tri suffit ; pas de filtre de taille implicite.
@@ -1122,7 +1188,7 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
                 q.size = Some(intersect_sizes(q.size, (BIG_FILE, u64::MAX)));
                 q.sort.get_or_insert(SortKey::SizeDesc);
                 notes.size.push((
-                    format!("de plus de {}", format_size(BIG_FILE)),
+                    larger_than(BIG_FILE),
                     ReadingAction::Literalize(t.span.clone()),
                 ));
                 notes.interpreted = true;
@@ -1133,7 +1199,7 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
                 q.size = Some(intersect_sizes(q.size, (BIG_FILE, u64::MAX)));
                 q.sort.get_or_insert(SortKey::SizeDesc);
                 notes.size.push((
-                    format!("de plus de {}", format_size(BIG_FILE)),
+                    larger_than(BIG_FILE),
                     ReadingAction::Remove(span_of_toks(&toks, i, 2)),
                 ));
                 notes.interpreted = true;
@@ -1142,7 +1208,7 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
             }
             if matches!(word, "vide" | "vides" | "empty") && toks.len() > 1 {
                 q.size = Some((0, 0));
-                notes.size.push(("vides".to_owned(), ReadingAction::Literalize(t.span.clone())));
+                notes.size.push((empty_label(), ReadingAction::Literalize(t.span.clone())));
                 notes.interpreted = true;
                 i += 1;
                 continue;
@@ -1152,7 +1218,7 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
             if matches!(word, "dernier" | "derniers" | "derniere" | "dernieres" | "latest") && toks.len() > 1 {
                 q.sort.get_or_insert(SortKey::DateDesc);
                 notes.sort.push((
-                    "du plus récent au plus ancien".to_owned(),
+                    order_label(SortKey::DateDesc).to_owned(),
                     ReadingAction::Literalize(t.span.clone()),
                 ));
                 notes.interpreted = true;
@@ -1182,7 +1248,7 @@ pub fn parse(raw: &str, ctx: &ParseContext) -> Query {
                     });
                     notes
                         .subject
-                        .push((format!("des .{word}"), ReadingAction::Literalize(t.span.clone())));
+                        .push((with_extension(word), ReadingAction::Literalize(t.span.clone())));
                     notes.interpreted = true;
                     i += 1;
                     continue;
@@ -1235,7 +1301,7 @@ fn add_meaning_term(
     type_term: &mut Option<usize>,
     word: &str,
     meaning: Meaning,
-    label: &str,
+    label: Both,
     span: Range<usize>,
 ) {
     let soft = match meaning {
@@ -1243,7 +1309,7 @@ fn add_meaning_term(
         Meaning::Exts(exts) => Soft::Exts(exts.iter().map(|e| (*e).to_owned()).collect()),
         Meaning::Folder => Soft::Folder,
     };
-    notes.subject.push((label.to_owned(), ReadingAction::Literalize(span)));
+    notes.subject.push((label.text().to_owned(), ReadingAction::Literalize(span)));
     notes.interpreted = true;
     // « photos et vidéos » : plusieurs familles s'additionnent au lieu de s'exclure.
     if let Some(idx) = *type_term {
@@ -1286,7 +1352,7 @@ fn try_location(w: &[&str], i: usize, ctx: &ParseContext) -> Option<(usize, Stri
     } else if matches!(at(k), "disque" | "lecteur" | "drive") {
         let d = at(k + 1).trim_end_matches([':', '\\']);
         if d.len() == 1 && d.as_bytes()[0].is_ascii_alphabetic() {
-            return Some((k + 2 - i, format!("{d}:\\"), format!("sur le lecteur {}:", d.to_uppercase())));
+            return Some((k + 2 - i, format!("{d}:\\"), tf!("sur le lecteur {}:", "on drive {}:", d.to_uppercase())));
         }
         return None;
     }
@@ -1295,15 +1361,15 @@ fn try_location(w: &[&str], i: usize, ctx: &ParseContext) -> Option<(usize, Stri
         return None;
     }
     if let Some(p) = drive_path(target) {
-        return Some((k + 1 - i, p, format!("dans {}", target.to_uppercase())));
+        return Some((k + 1 - i, p, in_place(&target.to_uppercase())));
     }
     for folder in &ctx.known_folders {
         if folder.names.contains(&target) {
-            return Some((k + 1 - i, folder.path.clone(), format!("dans {}", folder.label)));
+            return Some((k + 1 - i, folder.path.clone(), in_place(folder.label.text())));
         }
     }
     if explicit {
-        return Some((k + 1 - i, target.to_owned(), format!("dans le dossier « {target} »")));
+        return Some((k + 1 - i, target.to_owned(), tf!("dans le dossier {}", "in the {} folder", quoted(target))));
     }
     None
 }
@@ -1324,7 +1390,7 @@ fn apply_prop(
                 let e = e.trim().trim_start_matches(['*', '.']);
                 if !e.is_empty() {
                     q.exts.push(e.to_owned());
-                    notes.subject.push((format!("des .{e}"), remove.clone()));
+                    notes.subject.push((with_extension(e), remove.clone()));
                 }
             }
         }
@@ -1333,38 +1399,47 @@ fn apply_prop(
             match lexicon::meaning_of(&folded) {
                 Some((Meaning::Kinds(k), label)) => {
                     q.kinds = KindSet(q.kinds.0 | KindSet::of(k).0);
-                    notes.subject.push((label.to_owned(), remove));
+                    notes.subject.push((label.text().to_owned(), remove));
                 }
                 Some((Meaning::Exts(e), label)) => {
                     q.exts.extend(e.iter().map(|x| (*x).to_owned()));
-                    notes.subject.push((label.to_owned(), remove));
+                    notes.subject.push((label.text().to_owned(), remove));
                 }
                 Some((Meaning::Folder, label)) => {
                     q.target = Target::Folders;
-                    notes.subject.push((label.to_owned(), remove));
+                    notes.subject.push((label.text().to_owned(), remove));
                 }
-                None => q.error = Some(format!("Type inconnu : {value}. Essayez image, vidéo, audio, document, archive ou code.")),
+                None => q.error = Some(tf!(
+                    "Type inconnu : {value}. Essayez image, vidéo, audio, document, archive ou code.",
+                    "Unknown type: {value}. Try image, video, audio, document, archive or code."
+                )),
             }
         }
         "size" | "taille" | "poids" => match parse_size_expr(value) {
             Some(range) => {
                 q.size = Some(intersect_sizes(q.size, range));
                 let label = match range {
-                    (0, 0) => "vides".to_owned(),
-                    (a, u64::MAX) => format!("de plus de {}", format_size(a)),
-                    (0, b) => format!("de moins de {}", format_size(b)),
-                    (a, b) => format!("entre {} et {}", format_size(a), format_size(b)),
+                    (0, 0) => empty_label(),
+                    (a, u64::MAX) => larger_than(a),
+                    (0, b) => smaller_than(b),
+                    (a, b) => size_between(a, b),
                 };
                 notes.size.push((label, remove));
             }
-            None => q.error = Some(format!("Taille illisible : {value}. Exemples : >10mo, <1go, 5mo..20mo.")),
+            None => q.error = Some(tf!(
+                "Taille illisible : {value}. Exemples : >10mo, <1go, 5mo..20mo.",
+                "Unreadable size: {value}. Examples: >10mb, <1gb, 5mb..20mb."
+            )),
         },
         "date" | "modif" | "modifie" | "modified" => match parse_date_expr(value, clock) {
             Some((range, label)) => {
                 q.date = Some(intersect_dates(q.date, range));
                 notes.date.push((label, remove));
             }
-            None => q.error = Some(format!("Date illisible : {value}. Exemples : hier, 2024, 2024-03, >2023-06-01, 7j.")),
+            None => q.error = Some(tf!(
+                "Date illisible : {value}. Exemples : hier, 2024, 2024-03, >2023-06-01, 7j.",
+                "Unreadable date: {value}. Examples: yesterday, 2024, 2024-03, >2023-06-01, 7d."
+            )),
         },
         "in" | "dans" | "dir" | "path" | "chemin" | "dossier" | "folder" => {
             let folded = fold(value).replace('/', "\\");
@@ -1375,10 +1450,10 @@ fn apply_prop(
             match known {
                 Some(f) => {
                     q.in_paths.push(f.path.clone());
-                    notes.place.push((format!("dans {}", f.label), remove));
+                    notes.place.push((in_place(f.label.text()), remove));
                 }
                 None => {
-                    notes.place.push((format!("dans « {value} »"), remove));
+                    notes.place.push((in_place(&quoted(value)), remove));
                     q.in_paths.push(folded);
                 }
             }
@@ -1392,50 +1467,69 @@ fn apply_prop(
             {
                 Ok(regex) => {
                     q.patterns.push(NamePattern { regex, on_folded: false });
-                    notes.place.push(("selon votre expression régulière".to_owned(), remove));
+                    let label = t!("selon votre expression régulière", "matching your regular expression");
+                    notes.place.push((label.to_owned(), remove));
                 }
-                Err(_) => q.error = Some("Expression régulière invalide ou trop complexe.".to_owned()),
+                Err(_) => {
+                    let text = t!("Expression régulière invalide ou trop complexe.", "This regular expression is invalid or too complex.");
+                    q.error = Some(text.to_owned());
+                }
             }
         }
         "content" | "contenu" | "texte" => {
             let folded = fold(value);
             if !folded.is_empty() {
                 q.content.push(folded);
-                notes.content.push((format!("contenant « {value} » dans leur texte"), remove));
+                notes.content.push((tf!("contenant {} dans leur texte", "with {} in their text", quoted(value)), remove));
             }
         }
         "is" | "est" => match fold(value).as_str() {
             "dossier" | "dir" | "folder" | "directory" => {
                 q.target = Target::Folders;
-                notes.subject.push(("des dossiers".to_owned(), remove));
+                notes.subject.push((t!("des dossiers", "folders").to_owned(), remove));
             }
             "fichier" | "file" => {
                 q.target = Target::Files;
-                notes.subject.push(("des fichiers".to_owned(), remove));
+                notes.subject.push((t!("des fichiers", "files").to_owned(), remove));
             }
             "cache" | "caches" | "hidden" => {
                 q.include_hidden = true;
-                notes.place.push(("y compris cachés".to_owned(), remove));
+                notes.place.push((t!("y compris cachés", "including hidden ones").to_owned(), remove));
             }
-            _ => q.error = Some(format!("Valeur inconnue : {value}. Essayez dossier, fichier ou caché.")),
+            _ => q.error = Some(tf!(
+                "Valeur inconnue : {value}. Essayez dossier, fichier ou caché.",
+                "Unknown value: {value}. Try folder, file or hidden."
+            )),
         },
         "sort" | "tri" | "order" => match sort_from_prop(value) {
             Some(key) => {
                 q.sort = Some(key);
-                let label = match key {
-                    SortKey::DateDesc => "du plus récent au plus ancien",
-                    SortKey::DateAsc => "du plus ancien au plus récent",
-                    SortKey::SizeDesc => "du plus gros au plus petit",
-                    SortKey::SizeAsc => "du plus petit au plus gros",
-                    SortKey::NameAsc => "par nom",
-                    SortKey::Relevance => "par pertinence",
-                };
-                notes.sort.push((label.to_owned(), remove));
+                notes.sort.push((order_label(key).to_owned(), remove));
             }
-            None => q.error = Some(format!("Tri inconnu : {value}. Essayez date, taille, nom ou pertinence.")),
+            None => q.error = Some(tf!(
+                "Tri inconnu : {value}. Essayez date, taille, nom ou pertinence.",
+                "Unknown order: {value}. Try date, size, name or relevance."
+            )),
         },
         _ => {}
     }
+}
+
+/// Entre les guillemets de la langue.
+pub fn quoted(text: &str) -> String {
+    tf!("« {text} »", "“{text}”")
+}
+
+fn in_place(place: &str) -> String {
+    tf!("dans {place}", "in {place}")
+}
+
+fn with_extension(ext: &str) -> String {
+    tf!("des .{ext}", ".{ext} files")
+}
+
+fn empty_label() -> String {
+    t!("vides", "that are empty").to_owned()
 }
 
 /// Compose la reformulation : « Des PDF de la semaine dernière dont le nom contient « edf » ».
@@ -1454,12 +1548,12 @@ fn build_reading(q: &Query, mut notes: Notes) -> Vec<ReadingPart> {
     let mut push = |text: String, action: ReadingAction| parts.push(ReadingPart { text, action });
 
     if notes.subject.is_empty() {
-        push("Des fichiers".to_owned(), ReadingAction::None);
+        push(t!("Des fichiers", "Files").to_owned(), ReadingAction::None);
     } else {
         for (n, (text, action)) in notes.subject.drain(..).enumerate() {
             let text = if n == 0 { capitalize(&text) } else { text };
             if n > 0 {
-                push("ou".to_owned(), ReadingAction::None);
+                push(t!("ou", "or").to_owned(), ReadingAction::None);
             }
             push(text, action);
         }
@@ -1477,17 +1571,17 @@ fn build_reading(q: &Query, mut notes: Notes) -> Vec<ReadingPart> {
         .terms
         .iter()
         .filter(|t| t.soft.is_none())
-        .map(|t| format!("« {} »", t.text))
+        .map(|t| quoted(&t.text))
         .collect();
     if !names.is_empty() {
-        let joined = names.join(" et ");
-        push(format!("dont le nom contient {joined}"), ReadingAction::None);
+        let joined = names.join(t!(" et ", " and "));
+        push(tf!("dont le nom contient {joined}", "whose name contains {joined}"), ReadingAction::None);
     }
     for (text, action) in notes.content.drain(..) {
         push(text, action);
     }
     for (n, (text, action)) in notes.excluded.drain(..).enumerate() {
-        let text = if n == 0 { format!("sans {text}") } else { text };
+        let text = if n == 0 { tf!("sans {text}", "without {text}") } else { text };
         push(text, action);
     }
     for (text, action) in notes.sort.drain(..) {
@@ -1580,7 +1674,7 @@ mod tests {
             now: datetime!(2026-11-04 15:30 +1),
             known_folders: vec![KnownFolder {
                 names: &["documents", "docs"],
-                label: "Documents",
+                label: Both("Documents", "Documents"),
                 path: "c:\\users\\me\\documents".to_owned(),
             }],
             strict: false,
@@ -1699,6 +1793,10 @@ mod tests {
             assert_eq!(q(english).date, q(french).date, "{english}");
         }
         assert_eq!(q("3 days ago").date, Some((day(2026, 11, 1), day(2026, 11, 2))));
+        assert_eq!(q("last monday").date, q("lundi dernier").date);
+        assert_eq!(q("this morning").date, q("aujourd'hui").date);
+        assert_eq!(q("in march").date, q("en mars").date);
+        assert_eq!(q("march 15 2024").terms[1].soft, q("15 mars 2024").terms[0].soft);
     }
 
     #[test]
@@ -1728,6 +1826,8 @@ mod tests {
         assert_eq!(q("< 2 mo").size, Some((0, 2 << 20)));
         assert_eq!(q("entre 1 et 5 mo").size, Some((1 << 20, 5 << 20)));
         assert_eq!(q("more than 2 gb").size, Some((2 << 30, u64::MAX)));
+        assert_eq!(q("bigger than 2 gb").size, Some((2 << 30, u64::MAX)));
+        assert_eq!(q("smaller than 10 mb").size, Some((0, 10 << 20)));
     }
 
     #[test]
@@ -1745,6 +1845,7 @@ mod tests {
         assert_eq!(q("les plus gros").sort, Some(SortKey::SizeDesc));
         assert_eq!(q("pdf les plus récents").sort, Some(SortKey::DateDesc));
         assert_eq!(q("oldest").sort, Some(SortKey::DateAsc));
+        assert_eq!(q("most recent pdf").sort, Some(SortKey::DateDesc));
     }
 
     #[test]
@@ -1827,6 +1928,45 @@ mod tests {
     }
 
     #[test]
+    fn reading_sounds_like_an_english_sentence_too() {
+        lang::within(lang::Lang::English, || {
+            for (typed, understood) in [
+                ("pdf from last week", "PDFs from last week"),
+                ("photos from 2023 over 5 mb", "Images from 2023 over 5 MB"),
+                ("big files", "Files over 100 MB"),
+                ("report in documents", "Files in Documents whose name contains “report”"),
+                ("most recent videos", "Videos newest first"),
+                ("invoice acme -draft", "Files whose name contains “invoice” and “acme” without “draft”"),
+                ("ext:pdf,docx size:1mb..5mb sort:size", ".pdf files or .docx files between 1 MB and 5 MB largest first"),
+                ("in:projects type:folder", "Folders in “projects”"),
+                ("size:empty is:hidden", "Files that are empty including hidden ones"),
+                ("march 15 2024", "Files from March 15, 2024"),
+                ("date:7d", "Files from the last 7 days"),
+                ("since monday", "Files since Monday"),
+                ("last friday", "Files from last Friday"),
+                ("3 days ago", "Files from 3 days ago"),
+                ("content:budget", "Files with “budget” in their text"),
+            ] {
+                assert_eq!(sentence(&q(typed)), understood, "{typed}");
+            }
+            assert!(q("size:huge").error.is_some_and(|e| e.starts_with("Unreadable size: huge")));
+        });
+    }
+
+    #[test]
+    fn french_labels_agree_with_what_they_count() {
+        for (typed, understood) in [
+            ("date:1sem", "Des fichiers des 7 derniers jours"),
+            ("date:3sem", "Des fichiers des 3 dernières semaines"),
+            ("les 2 derniers ans", "Des fichiers des 2 dernières années"),
+            ("en avril 2024", "Des fichiers d'avril 2024"),
+            ("since monday", "Des fichiers depuis lundi"),
+        ] {
+            assert_eq!(sentence(&q(typed)), understood, "{typed}");
+        }
+    }
+
+    #[test]
     fn reading_actions_undo_the_interpretation() {
         let raw = "pdf hier";
         let r = q(raw);
@@ -1863,7 +2003,10 @@ mod tests {
     }
 
     #[test]
-    fn sizes_format_the_french_way() {
+    fn sizes_follow_the_language() {
+        lang::within(lang::Lang::English, || {
+            assert_eq!([format_size(0), format_size(1536 * 1024), format_size(3 << 30)], ["0 B", "1.5 MB", "3 GB"]);
+        });
         assert_eq!(format_size(0), "0 o");
         assert_eq!(format_size(1024), "1 Ko");
         assert_eq!(format_size(1536 * 1024), "1,5 Mo");

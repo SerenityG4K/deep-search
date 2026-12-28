@@ -7,12 +7,25 @@ use egui::{Color32, FontId, Stroke};
 use time::{OffsetDateTime, UtcOffset};
 
 use super::theme::Palette;
+use crate::lang::{self, Both, Noun};
+use crate::{t, tf};
 
-const MONTHS: [&str; 12] = [
-    "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc.",
+const MONTHS: [Both; 12] = [
+    Both("janv.", "Jan"),
+    Both("févr.", "Feb"),
+    Both("mars", "Mar"),
+    Both("avr.", "Apr"),
+    Both("mai", "May"),
+    Both("juin", "Jun"),
+    Both("juil.", "Jul"),
+    Both("août", "Aug"),
+    Both("sept.", "Sep"),
+    Both("oct.", "Oct"),
+    Both("nov.", "Nov"),
+    Both("déc.", "Dec"),
 ];
 
-/// Date lisible : « il y a 5 min », « hier », « 12 mars », « 12 mars 2023 ».
+/// Date lisible : « il y a 5 min », « hier », « 12 mars », « 12 mars 2023 » ou « Mar 12, 2023 ».
 pub fn relative_date(unix: u32, now: u64, offset: UtcOffset) -> String {
     if unix == 0 {
         return String::new();
@@ -28,11 +41,11 @@ pub fn relative_date(unix: u32, now: u64, offset: UtcOffset) -> String {
     };
     let days = (today - then).whole_days();
     match () {
-        _ if age < 60 => "à l'instant".to_owned(),
-        _ if age < 3600 => format!("il y a {} min", age / 60),
-        _ if days == 0 => format!("il y a {} h", age / 3600),
-        _ if days == 1 => "hier".to_owned(),
-        _ if days < 7 => format!("il y a {days} j"),
+        _ if age < 60 => t!("à l'instant", "just now").to_owned(),
+        _ if age < 3600 => tf!("il y a {} min", "{} min ago", age / 60),
+        _ if days == 0 => tf!("il y a {} h", "{} h ago", age / 3600),
+        _ if days == 1 => t!("hier", "yesterday").to_owned(),
+        _ if days < 7 => tf!("il y a {days} j", "{days} days ago"),
         _ => absolute_date(unix as u32, offset, then.year() != today.year()),
     }
 }
@@ -42,8 +55,13 @@ fn absolute_date(unix: u32, offset: UtcOffset, with_year: bool) -> String {
         return String::new();
     };
     let d = d.to_offset(offset);
-    let month = MONTHS[d.month() as usize - 1];
-    if with_year { format!("{} {month} {}", d.day(), d.year()) } else { format!("{} {month}", d.day()) }
+    let (day, month) = (d.day(), MONTHS[d.month() as usize - 1].text());
+    if with_year { with_year_of(d) } else { tf!("{day} {month}", "{month} {day}") }
+}
+
+fn with_year_of(d: OffsetDateTime) -> String {
+    let (day, month, year) = (d.day(), MONTHS[d.month() as usize - 1].text(), d.year());
+    tf!("{day} {month} {year}", "{month} {day}, {year}")
 }
 
 /// Date complète, pour les infobulles et le détail.
@@ -55,25 +73,28 @@ pub fn full_date(unix: u32, offset: UtcOffset) -> String {
         return String::new();
     }
     let d = d.to_offset(offset);
-    format!("{} {} {} à {:02}:{:02}", d.day(), MONTHS[d.month() as usize - 1], d.year(), d.hour(), d.minute())
+    tf!("{} à {:02}:{:02}", "{} at {:02}:{:02}", with_year_of(d), d.hour(), d.minute())
 }
 
-/// Compteur compact : `2,2 M`, `606 k`.
+/// Compteur compact : `2,2 M`, `606 k`, ou `2.2M` et `606k` en anglais.
 pub fn compact_count(n: u64) -> String {
     match n {
         0..=9_999 => grouped(n),
-        10_000..=999_999 => format!("{} k", n / 1000),
-        _ => format!("{:.1} M", n as f64 / 1_000_000.0).replace('.', ","),
+        10_000..=999_999 => tf!("{} k", "{}k", n / 1000),
+        _ => {
+            let millions = lang::decimal(format!("{:.1}", n as f64 / 1_000_000.0));
+            tf!("{millions} M", "{millions}M")
+        },
     }
 }
 
-/// `1 248 503`, avec l'espace insécable fine du français.
+/// `1 248 503`, avec l'espace insécable fine du français, ou `1,248,503`.
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 * 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('\u{202F}');
+            out.push(if lang::is_french() { '\u{202F}' } else { ',' });
         }
         out.push(c);
     }
@@ -81,8 +102,13 @@ pub fn grouped(n: u64) -> String {
 }
 
 /// Accorde un nom avec son nombre : « 1 résultat », « 3 résultats ».
-pub fn plural(n: u64, one: &str, many: &str) -> String {
-    format!("{} {}", grouped(n), if n <= 1 { one } else { many })
+pub fn plural(n: u64, noun: Noun) -> String {
+    format!("{} {}", grouped(n), noun.agreed(n))
+}
+
+/// Part d'un tout, déjà en pour cent : « 12 % », ou « 12% » en anglais.
+pub fn percent(number: &str) -> String {
+    tf!("{number}\u{202F}%", "{number}%")
 }
 
 /// Coupe un texte trop long en son milieu, au caractère près.
@@ -284,9 +310,29 @@ mod tests {
         assert_eq!(compact_count(2_212_258), "2,2 M");
         assert_eq!(grouped(1_248_503), "1\u{202F}248\u{202F}503");
         assert_eq!(grouped(999), "999");
-        assert_eq!(plural(1, "résultat", "résultats"), "1 résultat");
-        assert_eq!(plural(0, "résultat", "résultats"), "0 résultat");
-        assert_eq!(plural(3, "résultat", "résultats"), "3 résultats");
+        assert_eq!(plural(1, lang::FILES), "1 fichier");
+        assert_eq!(plural(0, lang::FILES), "0 fichier");
+        assert_eq!(plural(3, lang::FILES), "3 fichiers");
+    }
+
+    #[test]
+    fn dates_and_counts_read_naturally_in_english() {
+        lang::within(lang::Lang::English, || {
+            assert_eq!(rel(5), "just now");
+            assert_eq!(rel(300), "5 min ago");
+            assert_eq!(rel(3 * 86_400), "3 days ago");
+            // 1 700 000 000 : le 14 novembre 2023 à 22 h 13, temps universel.
+            assert_eq!(relative_date(1_700_000_000, NOW, UtcOffset::UTC), "Nov 14, 2023");
+            assert_eq!(relative_date(1_700_000_000, 1_702_000_000, UtcOffset::UTC), "Nov 14");
+            assert_eq!(full_date(1_700_000_000, UtcOffset::UTC), "Nov 14, 2023 at 22:13");
+            assert_eq!(compact_count(606_343), "606k");
+            assert_eq!(compact_count(2_212_258), "2.2M");
+            assert_eq!(grouped(1_248_503), "1,248,503");
+            assert_eq!(plural(0, lang::FILES), "0 files");
+            assert_eq!(plural(1_200, lang::FILES), "1,200 files");
+            assert_eq!(percent("12"), "12%");
+        });
+        assert_eq!(full_date(1_700_000_000, UtcOffset::UTC), "14 nov. 2023 à 22:13");
     }
 
     #[test]

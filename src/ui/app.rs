@@ -34,7 +34,7 @@ use super::fonts::{self, LazyFonts};
 use super::format::{self, compact_count, elide_middle, elide_steps, grouped, highlight_job, plural};
 use super::icons;
 use super::preview::{PreviewContent, PreviewJob, PreviewWorker};
-use super::settings::{Settings, ThemeChoice};
+use super::settings::{LanguageChoice, Settings, ThemeChoice};
 use super::theme::{self, DAY, NIGHT, Palette, body, strong, title};
 use super::widgets::{
     action_button, chip, drop_button, focus_ring, hanging_row, icon_at, icon_button, icon_label, inline_link, key_cap, menu_item,
@@ -49,7 +49,9 @@ use crate::engine::query::{self, KnownFolder, ReadingAction, SortKey, format_siz
 use crate::engine::search::{Compiled, Hit, SearchOptions, Snapshot, why};
 use crate::engine::service::{Engine, EngineEvent, RootKind, RootPhase, RootView, SearchRequest, unix_now};
 use crate::engine::text::display_safe;
-use crate::platform::{self, Removal, RemoveError, ShellAction};
+use crate::lang::{Both, FILES, Noun};
+use crate::platform::{self, BIN, Removal, RemoveError, ShellAction, ShellError};
+use crate::{t, tf};
 
 const LIST_LIMIT: usize = 5000;
 const HOME_LIMIT: usize = 60;
@@ -73,27 +75,49 @@ const MIN_DETAIL_WIDTH: f32 = 320.0;
 const PAGE_LEFT: f32 = 26.0;
 const FIELD_INDENT: f32 = 38.0;
 
-const EXAMPLES: [&str; 5] = [
-    "facture edf 2024",
-    "pdf de la semaine dernière",
-    "photos de 2023 de plus de 5 mo",
-    "gros fichiers",
-    "raport",
+const EXAMPLES: [Both; 5] = [
+    Both("facture edf 2024", "invoice acme 2024"),
+    Both("pdf de la semaine dernière", "pdf from last week"),
+    Both("photos de 2023 de plus de 5 mo", "photos from 2023 over 5 mb"),
+    Both("gros fichiers", "big files"),
+    Both("raport", "reprot"),
 ];
 
-const QUICK_FILTERS: [(&str, &str); 7] = [
-    ("Documents", "type:document"),
-    ("Images", "type:image"),
-    ("Vidéos", "type:video"),
-    ("Audio", "type:audio"),
-    ("Archives", "type:archive"),
-    ("Code", "type:code"),
-    ("Dossiers", "type:dossier"),
+/// Un filtre d'un clic : son nom, et le mot qu'il ajoute à la recherche.
+struct QuickFilter(Both, Both);
+
+static QUICK_FILTERS: [QuickFilter; 7] = [
+    QuickFilter(Both("Documents", "Documents"), Both("type:document", "type:document")),
+    QuickFilter(Both("Images", "Images"), Both("type:image", "type:image")),
+    QuickFilter(Both("Vidéos", "Videos"), Both("type:video", "type:video")),
+    QuickFilter(Both("Audio", "Audio"), Both("type:audio", "type:audio")),
+    QuickFilter(Both("Archives", "Archives"), Both("type:archive", "type:archive")),
+    QuickFilter(Both("Code", "Code"), Both("type:code", "type:code")),
+    QuickFilter(Both("Dossiers", "Folders"), Both("type:dossier", "type:folder")),
 ];
+
+impl QuickFilter {
+    /// Dans l'une ou l'autre langue : la recherche a pu être écrite avant d'en changer.
+    fn is_on(&self, query: &str) -> bool {
+        query::has_word(query, self.1.0) || query::has_word(query, self.1.1)
+    }
+
+    fn removed_from(&self, query: &str) -> String {
+        query::without_word(&query::without_word(query, self.1.0), self.1.1)
+    }
+}
+
+/// Les touches, telles qu'elles sont écrites sur le clavier.
+const ENTER: Both = Both("Entrée", "Enter");
+const CTRL_ENTER: Both = Both("Ctrl+Entrée", "Ctrl+Enter");
+const ESCAPE: Both = Both("Échap", "Esc");
+const BACKSPACE: Both = Both("Retour arrière", "Backspace");
+const DELETE: Both = Both("Suppr", "Del");
+const SHIFT_DELETE: Both = Both("Maj+Suppr", "Shift+Del");
 
 /// Exécute une action sur un fichier. Remplaçable pour les essais, qui ne doivent
 /// pas ouvrir de vraies fenêtres.
-pub type ShellRunner = Arc<dyn Fn(ShellAction, &Path) -> Result<(), String> + Send + Sync>;
+pub type ShellRunner = Arc<dyn Fn(ShellAction, &Path) -> Result<(), ShellError> + Send + Sync>;
 
 pub struct AppConfig {
     pub engine: Arc<Engine>,
@@ -104,7 +128,7 @@ pub struct AppConfig {
 }
 
 enum Slot {
-    Header(String),
+    Header(Both),
     Hit(u32),
     Recent(u32),
 }
@@ -184,7 +208,7 @@ enum PreviewView {
 }
 
 enum UiMsg {
-    Shell { action: ShellAction, path: PathBuf, result: Result<(), String> },
+    Shell { action: ShellAction, path: PathBuf, result: Result<(), ShellError> },
     Removed { path: PathBuf, is_dir: bool, result: Result<Removal, RemoveError> },
     ExportTo(Option<PathBuf>),
     FolderToIndex(Option<PathBuf>),
@@ -209,7 +233,7 @@ enum Action {
     SetQuery(String),
     SearchInFolder(usize),
     ShowSpace(usize),
-    ToggleFilter(&'static str),
+    ToggleFilter(&'static QuickFilter),
     ClearFilters,
     SetSort(Option<SortKey>),
     ToggleRoot(PathBuf, bool),
@@ -221,6 +245,7 @@ enum Action {
     ClearLearning,
     ClearCache,
     SetTheme(ThemeChoice),
+    SetLanguage(LanguageChoice),
     SetHideHidden(bool),
     SetZoom(f32),
     OpenData,
@@ -339,37 +364,37 @@ fn query_id() -> Id {
 }
 
 fn explain(flags: u32) -> Vec<&'static str> {
-    const LABELS: [(u32, &str); 18] = [
-        (why::EXACT, "Le nom correspond exactement"),
-        (why::PREFIX, "Le nom commence par ce mot"),
-        (why::WORD, "Ce mot figure dans le nom"),
-        (why::SUBSTRING, "Le nom contient ce texte"),
-        (why::PLURAL, "Même mot, au singulier ou au pluriel"),
-        (why::SYNONYM, "Synonyme ou traduction du mot cherché"),
-        (why::ACRONYM, "Initiales des mots du nom"),
-        (why::TYPO, "Faute de frappe corrigée"),
-        (why::SOUND, "Se prononce de la même façon"),
-        (why::LETTERS, "Lettres du nom, dans le bon ordre"),
-        (why::PATH, "Trouvé dans le chemin du dossier"),
-        (why::FAMILY, "Du type demandé"),
-        (why::DATE, "De la période demandée"),
-        (why::EXTENSION, "Trouvé dans l'extension"),
-        (why::CONTENT, "Trouvé dans le texte du fichier"),
-        (why::HABIT, "Vous l'avez déjà ouvert"),
-        (why::RECENT, "Modifié récemment"),
-        (why::PERSONAL, "Dans vos dossiers personnels"),
+    const LABELS: [(u32, Both); 18] = [
+        (why::EXACT, Both("Le nom correspond exactement", "The name matches exactly")),
+        (why::PREFIX, Both("Le nom commence par ce mot", "The name starts with this word")),
+        (why::WORD, Both("Ce mot figure dans le nom", "This word is in the name")),
+        (why::SUBSTRING, Both("Le nom contient ce texte", "The name contains this text")),
+        (why::PLURAL, Both("Même mot, au singulier ou au pluriel", "Same word, singular or plural")),
+        (why::SYNONYM, Both("Synonyme ou traduction du mot cherché", "Synonym or translation of your word")),
+        (why::ACRONYM, Both("Initiales des mots du nom", "Initials of the words in the name")),
+        (why::TYPO, Both("Faute de frappe corrigée", "Typo corrected")),
+        (why::SOUND, Both("Se prononce de la même façon", "Sounds the same")),
+        (why::LETTERS, Both("Lettres du nom, dans le bon ordre", "Letters of the name, in the right order")),
+        (why::PATH, Both("Trouvé dans le chemin du dossier", "Found in the folder path")),
+        (why::FAMILY, Both("Du type demandé", "Of the type you asked for")),
+        (why::DATE, Both("De la période demandée", "From the period you asked for")),
+        (why::EXTENSION, Both("Trouvé dans l'extension", "Found in the extension")),
+        (why::CONTENT, Both("Trouvé dans le texte du fichier", "Found in the text of the file")),
+        (why::HABIT, Both("Vous l'avez déjà ouvert", "You have opened it before")),
+        (why::RECENT, Both("Modifié récemment", "Recently modified")),
+        (why::PERSONAL, Both("Dans vos dossiers personnels", "In your personal folders")),
     ];
-    LABELS.iter().filter(|(bit, _)| flags & bit != 0).map(|(_, label)| *label).collect()
+    LABELS.iter().filter(|(bit, _)| flags & bit != 0).map(|(_, label)| label.text()).collect()
 }
 
 fn sort_label(key: SortKey) -> &'static str {
     match key {
-        SortKey::Relevance => "Pertinence",
-        SortKey::DateDesc => "Plus récents",
-        SortKey::DateAsc => "Plus anciens",
-        SortKey::SizeDesc => "Plus gros",
-        SortKey::SizeAsc => "Plus petits",
-        SortKey::NameAsc => "Nom",
+        SortKey::Relevance => t!("Pertinence", "Relevance"),
+        SortKey::DateDesc => t!("Plus récents", "Newest"),
+        SortKey::DateAsc => t!("Plus anciens", "Oldest"),
+        SortKey::SizeDesc => t!("Plus gros", "Largest"),
+        SortKey::SizeAsc => t!("Plus petits", "Smallest"),
+        SortKey::NameAsc => t!("Nom", "Name"),
     }
 }
 
@@ -624,7 +649,11 @@ impl App {
                 EngineEvent::ExportDone(result) => match result {
                     Ok((n, path)) => {
                         let name = path.file_name().map_or_else(String::new, |x| x.to_string_lossy().into_owned());
-                        self.toast(format!("{} dans {name}", plural(n, "résultat exporté", "résultats exportés")), false);
+                        const EXPORTED: Noun = Noun(
+                            Both("résultat exporté", "result exported"),
+                            Both("résultats exportés", "results exported"),
+                        );
+                        self.toast(tf!("{} dans {name}", "{} to {name}", plural(n, EXPORTED)), false);
                     }
                     Err(e) => self.toast(e, true),
                 },
@@ -683,26 +712,28 @@ impl App {
     fn handle_msg(&mut self, msg: UiMsg) {
         match msg {
             UiMsg::Shell { action, path, result } => {
-                if matches!(&result, Err(m) if m == platform::NEEDS_CONSENT) {
-                    let name = display_safe(&path.file_name().unwrap_or_default().to_string_lossy());
-                    let ext = extension_opened(&path);
-                    self.confirm = Some(Confirm { name, ext, path, deceptive: false, remember: false, focus_set: false });
-                    return;
-                }
-                if let Err(message) = result {
-                    if message.contains("n'existe plus") {
-                        self.engine.forget_path(&path);
+                match result {
+                    Ok(()) if matches!(action, ShellAction::Open | ShellAction::OpenAnyway | ShellAction::OpenFolder) => {
+                        self.engine.record_open(&path, self.query.trim());
                     }
-                    self.toast(message, true);
-                } else if matches!(action, ShellAction::Open | ShellAction::OpenAnyway | ShellAction::OpenFolder) {
-                    self.engine.record_open(&path, self.query.trim());
+                    Ok(()) => {}
+                    Err(ShellError::NeedsConsent) => {
+                        let name = display_safe(&path.file_name().unwrap_or_default().to_string_lossy());
+                        let ext = extension_opened(&path);
+                        self.confirm = Some(Confirm { name, ext, path, deceptive: false, remember: false, focus_set: false });
+                    }
+                    Err(ShellError::Missing) => {
+                        self.engine.forget_path(&path);
+                        self.notify(t!("Ce fichier n'existe plus à cet emplacement.", "This file is no longer there."), true);
+                    }
+                    Err(ShellError::Failed(message)) => self.toast(message, true),
                 }
             }
             UiMsg::Removed { path, is_dir, result } => self.removal_done(path, is_dir, result),
             UiMsg::ExportTo(Some(path)) => {
                 let format = match path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
                     Some("txt") => ExportFormat::Txt,
-                    _ => ExportFormat::Csv,
+                    _ => ExportFormat::Csv(platform::csv_separator()),
                 };
                 let listed = if self.results.content.is_some() {
                     self.results.snapshot.clone().map(|s| (s, self.results.hits.clone()))
@@ -710,7 +741,7 @@ impl App {
                     None
                 };
                 self.engine.export(self.request_for_export(), listed, path, format);
-                self.toast("Export en cours…".to_owned(), false);
+                self.notify(t!("Export en cours…", "Exporting…"), false);
             }
             UiMsg::FolderToIndex(Some(path)) => match self.engine.add_folder(path.clone()) {
                 Ok(()) => {
@@ -722,17 +753,25 @@ impl App {
             UiMsg::FolderToExclude(Some(path)) => {
                 let folder = path.to_string_lossy().into_owned();
                 if self.settings.excluded.contains(&folder) {
-                    self.toast("Ce dossier est déjà ignoré.".to_owned(), false);
+                    self.notify(t!("Ce dossier est déjà ignoré.", "This folder is already ignored."), false);
                     return;
                 }
                 self.settings.excluded.push(folder);
                 self.engine.set_excluded(&self.settings.excluded);
                 self.settings_dirty = true;
-                self.toast("Dossier ignoré : son contenu disparaît des résultats.".to_owned(), false);
+                let text = t!(
+                    "Dossier ignoré : son contenu disparaît des résultats.",
+                    "Folder ignored: its contents no longer appear in the results."
+                );
+                self.notify(text, false);
             }
             UiMsg::Recents(list) => self.held_recents = Some(list),
             UiMsg::ExportTo(None) | UiMsg::FolderToIndex(None) | UiMsg::FolderToExclude(None) => {}
         }
+    }
+
+    fn notify(&mut self, text: &str, error: bool) {
+        self.toast(text.to_owned(), error);
     }
 
     fn toast(&mut self, text: String, error: bool) {
@@ -749,11 +788,12 @@ impl App {
         self.moved_by_hand = keep.is_some() && self.moved_by_hand;
         if self.results.is_home {
             if !self.recents.is_empty() {
-                self.slots.push(Slot::Header("Ouverts récemment".to_owned()));
+                self.slots.push(Slot::Header(Both("Ouverts récemment", "Recently opened")));
                 self.slots.extend((0..self.recents.len()).map(|i| Slot::Recent(i as u32)));
             }
             if !self.results.hits.is_empty() {
-                self.slots.push(Slot::Header("Modifiés récemment dans vos dossiers".to_owned()));
+                let heading = Both("Modifiés récemment dans vos dossiers", "Recently modified in your folders");
+                self.slots.push(Slot::Header(heading));
                 self.slots.extend((0..self.results.hits.len()).map(|i| Slot::Hit(i as u32)));
             }
             self.selected = keep.as_deref().and_then(|path| self.slot_of(path));
@@ -764,7 +804,7 @@ impl App {
             for (i, h) in self.results.hits.iter().enumerate() {
                 if h.fuzzy && !approx_shown && sorted_by_relevance {
                     approx_shown = true;
-                    self.slots.push(Slot::Header("Correspondances approchées".to_owned()));
+                    self.slots.push(Slot::Header(Both("Correspondances approchées", "Approximate matches")));
                 }
                 self.slots.push(Slot::Hit(i as u32));
             }
@@ -835,7 +875,7 @@ impl App {
                     _ => Vec::new(),
                 };
                 let snippet = self.results.snippets.get(&(hit.seg, hit.idx)).map(|s| {
-                    let text = format!("Ligne {} : {}", s.line, display_safe(&s.text));
+                    let text = tf!("Ligne {} : {}", "Line {}: {}", s.line, display_safe(&s.text));
                     let ranges = compiled.map_or_else(Vec::new, |c| c.highlight_text(&text));
                     (text, ranges)
                 });
@@ -1020,12 +1060,12 @@ impl App {
 
     fn copy_from(&mut self, ctx: &egui::Context, path: &Path, what: CopyWhat) {
         let (part, note) = match what {
-            CopyWhat::Path => (Some(path.as_os_str()), "Chemin copié"),
-            CopyWhat::Name => (path.file_name().or(Some(path.as_os_str())), "Nom copié"),
-            CopyWhat::Folder => (path.parent().map(Path::as_os_str), "Dossier copié"),
+            CopyWhat::Path => (Some(path.as_os_str()), t!("Chemin copié", "Path copied")),
+            CopyWhat::Name => (path.file_name().or(Some(path.as_os_str())), t!("Nom copié", "Name copied")),
+            CopyWhat::Folder => (path.parent().map(Path::as_os_str), t!("Dossier copié", "Folder copied")),
         };
         ctx.copy_text(part.map_or_else(String::new, |p| p.to_string_lossy().into_owned()));
-        self.toast(note.to_owned(), false);
+        self.notify(note, false);
     }
 
     fn apply_actions(&mut self, ctx: &egui::Context) {
@@ -1060,7 +1100,7 @@ impl App {
                         } else {
                             row.path.parent().map_or_else(String::new, |p| p.to_string_lossy().into_owned())
                         };
-                        self.set_query(format!("dans:\"{folder}\" "));
+                        self.set_query(tf!("dans:\"{folder}\" ", "in:\"{folder}\" "));
                     }
                 }
                 Action::ShowSpace(slot) => {
@@ -1068,8 +1108,9 @@ impl App {
                         self.apply_space(ctx, SpaceAction::Show { path: row.path, is_dir: row.flags & F_DIR != 0 });
                     }
                 }
-                Action::ToggleFilter(token) => {
-                    let on = !query::has_word(&self.query, token);
+                Action::ToggleFilter(filter) => {
+                    let token = filter.1.text();
+                    let on = !filter.is_on(&self.query);
                     let mut q = self.query_without_filters();
                     if on {
                         q = if q.is_empty() { token.to_owned() } else { format!("{q} {token}") };
@@ -1094,7 +1135,11 @@ impl App {
                 }
                 Action::Rescan(path) => {
                     self.engine.rescan(&path);
-                    self.toast("Relecture lancée. L'index actuel reste utilisable.".to_owned(), false);
+                    let text = t!(
+                        "Relecture lancée. L'index actuel reste utilisable.",
+                        "Reading everything again. You can keep searching meanwhile."
+                    );
+                    self.notify(text, false);
                 }
                 Action::RemoveFolder(path) => {
                     self.engine.remove_folder(&path);
@@ -1122,20 +1167,34 @@ impl App {
                     if self.results.is_home {
                         self.rebuild_slots(keep, false);
                     }
-                    self.toast("Historique effacé.".to_owned(), false);
+                    self.notify(t!("Historique effacé.", "History cleared."), false);
                 }
                 Action::ClearCache => {
                     let n = self.engine.clear_cache();
                     let text = if n == 0 {
-                        "Aucun index enregistré à supprimer."
+                        t!("Aucun index enregistré à supprimer.", "There is no saved index to delete.")
                     } else {
-                        "Index supprimé. Vos disques seront relus au prochain démarrage."
+                        t!(
+                            "Index supprimé. Vos disques seront relus au prochain démarrage.",
+                            "Index deleted. Your disks will be read again at the next start."
+                        )
                     };
-                    self.toast(text.to_owned(), false);
+                    self.notify(text, false);
                 }
                 Action::SetTheme(choice) => {
                     self.settings.theme = choice;
                     self.settings_dirty = true;
+                }
+                Action::SetLanguage(choice) => {
+                    self.settings.language = choice;
+                    self.settings_dirty = true;
+                    choice.apply();
+                    // Ce qui est déjà écrit : les lignes, la carte, l'aperçu et la phrase comprise.
+                    self.rows.clear();
+                    self.space.painted = None;
+                    self.preview_for = None;
+                    self.schedule_preview();
+                    self.submit(true);
                 }
                 Action::SetHideHidden(hide) => {
                     self.settings.hide_hidden = hide;
@@ -1193,14 +1252,14 @@ impl App {
     }
 
     fn query_without_filters(&self) -> String {
-        QUICK_FILTERS.iter().fold(self.query.clone(), |q, (_, token)| query::without_word(&q, token))
+        QUICK_FILTERS.iter().fold(self.query.clone(), |q, filter| filter.removed_from(&q))
     }
 
     fn pick_folder(&self, wrap: fn(Option<PathBuf>) -> UiMsg) {
         let tx = self.msg_tx.clone();
         let wake = self.wake.clone();
         let _ = std::thread::Builder::new().name("dialogue".into()).spawn(move || {
-            let picked = rfd::FileDialog::new().set_title("Choisir un dossier").pick_folder();
+            let picked = rfd::FileDialog::new().set_title(t!("Choisir un dossier", "Choose a folder")).pick_folder();
             let _ = tx.send(wrap(picked));
             wake();
         });
@@ -1208,17 +1267,18 @@ impl App {
 
     fn start_export(&mut self) {
         if self.results.is_home || self.results.hits.is_empty() {
-            self.toast("Aucun résultat à exporter. Lancez d'abord une recherche.".to_owned(), true);
+            let text = t!("Aucun résultat à exporter. Lancez d'abord une recherche.", "There is nothing to export. Search for something first.");
+            self.notify(text, true);
             return;
         }
         let tx = self.msg_tx.clone();
         let wake = self.wake.clone();
         let _ = std::thread::Builder::new().name("dialogue".into()).spawn(move || {
             let picked = rfd::FileDialog::new()
-                .set_title("Exporter les résultats")
-                .set_file_name("resultats-deep-search.csv")
-                .add_filter("Tableur (CSV, s'ouvre dans Excel)", &["csv"])
-                .add_filter("Liste de chemins (TXT)", &["txt"])
+                .set_title(t!("Exporter les résultats", "Export the results"))
+                .set_file_name(t!("resultats-deep-search.csv", "deep-search-results.csv"))
+                .add_filter(t!("Tableur (CSV, s'ouvre dans Excel)", "Spreadsheet (CSV, opens in Excel)"), &["csv"])
+                .add_filter(t!("Liste de chemins (TXT)", "List of paths (TXT)"), &["txt"])
                 .save_file();
             let _ = tx.send(UiMsg::ExportTo(picked));
             wake();
@@ -1234,7 +1294,7 @@ impl App {
 
     fn save_settings(&mut self) {
         if let Err(e) = self.settings.save(&self.settings_path) {
-            self.toast(format!("Réglages non enregistrés : {e}"), true);
+            self.toast(tf!("Réglages non enregistrés : {e}", "The settings were not saved: {e}"), true);
         }
         self.settings_dirty = false;
     }
@@ -1606,7 +1666,7 @@ fn place_of(whole: &str, known: &[KnownFolder]) -> String {
     // Sous Linux, un chemin part de la racine, qui n'a pas de nom à elle.
     let from_root = home.is_none() && share.is_empty() && (rest.starts_with('\\') || whole == "\\");
     let steps = steps.skip(from_root as usize);
-    let named = home.map(|k| k.label).or(from_root.then_some("/"));
+    let named = home.map(|k| k.label.text()).or(from_root.then_some("/"));
     format!("{share}{}", named.into_iter().chain(steps).collect::<Vec<_>>().join(format::STEP))
 }
 
@@ -1653,7 +1713,11 @@ impl eframe::App for App {
             self.panics += 1;
             self.rows.clear();
             self.actions.clear();
-            self.toast("Un incident d'affichage a été évité. Le détail se trouve dans le journal.".to_owned(), true);
+            let text = t!(
+                "Un incident d'affichage a été évité. Le détail se trouve dans le journal.",
+                "A display problem was contained. The details are in the log."
+            );
+            self.notify(text, true);
             if self.panics > 8 {
                 std::process::exit(3);
             }
@@ -1685,9 +1749,9 @@ mod tests {
     #[test]
     fn places_read_like_a_person_would_say_them() {
         let known = [
-            KnownFolder { names: &[], label: "Bureau", path: "c:\\users\\elodie\\desktop".to_owned() },
-            KnownFolder { names: &[], label: "OneDrive", path: "c:\\users\\elodie\\onedrive".to_owned() },
-            KnownFolder { names: &[], label: "Documents", path: "c:\\users\\elodie\\onedrive\\documents".to_owned() },
+            KnownFolder { names: &[], label: Both("Bureau", "Desktop"), path: "c:\\users\\elodie\\desktop".to_owned() },
+            KnownFolder { names: &[], label: Both("OneDrive", "OneDrive"), path: "c:\\users\\elodie\\onedrive".to_owned() },
+            KnownFolder { names: &[], label: Both("Documents", "Documents"), path: "c:\\users\\elodie\\onedrive\\documents".to_owned() },
         ];
         for (dir, place) in [
             ("C:\\Users\\Élodie\\Desktop", "Bureau"),

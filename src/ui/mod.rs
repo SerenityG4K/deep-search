@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 pub use app::{App, AppConfig, Remover, ShellRunner};
-pub use settings::{Settings, ThemeChoice};
+pub use settings::{LanguageChoice, Settings, ThemeChoice};
 
 use crate::engine::service::{Engine, EngineConfig};
 use crate::platform;
@@ -35,6 +35,7 @@ fn window_icon() -> Option<egui::IconData> {
 
 /// Construit le moteur et l'application.
 pub fn build_app(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, settings: Settings, pdf_worker: Option<PathBuf>, autostart: bool) -> App {
+    settings.language.apply();
     let ctx = cc.egui_ctx.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
     let engine = Engine::start(
@@ -56,6 +57,7 @@ pub fn build_app(cc: &eframe::CreationContext<'_>, data_dir: PathBuf, settings: 
 pub fn run(initial_query: Option<String>) -> Result<(), String> {
     let data_dir = platform::data_dir();
     let settings = Settings::load(&data_dir.join("settings.json"));
+    settings.language.apply();
     let pdf_worker = std::env::current_exe().ok();
 
     // Le premier échec est souvent la vraie cause des suivants.
@@ -95,7 +97,7 @@ pub fn run(initial_query: Option<String>) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            Err(e) => errors.push(format!("{renderer} : {e}")),
+            Err(e) => errors.push(format!("{renderer}: {e}")),
         }
     }
     Err(errors.join("\n"))

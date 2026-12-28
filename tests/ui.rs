@@ -2,16 +2,18 @@
 //! moteur réel sur une arborescence temporaire.
 //!
 //! Lancez `DEEPSEARCH_CAPTURE=dossier cargo test --test ui` pour enregistrer les captures.
+//! `DEEPSEARCH_TEST_DIR` range les arborescences ailleurs, pour des captures dont les chemins
+//! ne disent rien de l'ordinateur.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use deep_search::platform::{Removal, RemoveError, ShellAction};
-use deep_search::ui::{Remover, Settings, ShellRunner, build_app};
+use deep_search::platform::{Removal, RemoveError, ShellAction, ShellError};
+use deep_search::ui::{LanguageChoice, Remover, Settings, ShellRunner, build_app};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 /// Créer plusieurs périphériques wgpu en parallèle fait planter le pilote, même sans
 /// notre code (vérifié avec une sonde minimale). L'application n'en crée qu'un seul.
@@ -19,6 +21,15 @@ static GPU: Mutex<()> = Mutex::new(());
 
 fn gpu() -> MutexGuard<'static, ()> {
     GPU.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// La langue vaut pour toute l'application : chaque essai choisit la sienne, sous `gpu()`.
+fn french() -> Settings {
+    Settings { language: LanguageChoice::French, ..Settings::default() }
+}
+
+fn english() -> Settings {
+    Settings { language: LanguageChoice::English, ..Settings::default() }
 }
 
 struct Tree {
@@ -30,11 +41,7 @@ struct Tree {
 impl Tree {
     fn new(tag: &str) -> Tree {
         // Pas dans le dossier temporaire de Windows : le moteur le classe parmi les emplacements bruyants.
-        let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("ui_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let root = base.join("Disque");
-        let data = base.join("donnees");
-        std::fs::create_dir_all(&data).unwrap();
+        let tree = Tree::empty(tag, "Disque");
         let files: &[(&str, &[u8])] = &[
             ("Documents/Compta/Facture_EDF_mars_2024.pdf", b"%PDF-1.4"),
             ("Documents/Compta/facture_free.pdf", b"%PDF-1.4"),
@@ -54,10 +61,20 @@ impl Tree {
             ("Telechargements/日本語のファイル.txt", b"x"),
         ];
         for (name, body) in files {
-            let path = root.join(name);
+            let path = tree.root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, body).unwrap();
         }
+        tree
+    }
+
+    fn empty(tag: &str, disk: &str) -> Tree {
+        let home = std::env::var_os("DEEPSEARCH_TEST_DIR").map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from);
+        let base = home.join(format!("ui_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, data) = (base.join(disk), base.join("donnees"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
         Tree { base, root, data }
     }
 }
@@ -105,7 +122,7 @@ impl ShellLog {
     fn calls(&self) -> Vec<(ShellAction, PathBuf)> {
         self.0.lock().unwrap().clone()
     }
-    fn runner(&self, answer: Result<(), String>) -> ShellRunner {
+    fn runner(&self, answer: Result<(), ShellError>) -> ShellRunner {
         let log = self.0.clone();
         Arc::new(move |action, path| {
             log.lock().unwrap().push((action, path.to_owned()));
@@ -114,10 +131,10 @@ impl ShellLog {
     }
 }
 
-fn shell_harness(tree: &Tree, log: &ShellLog, answer: Result<(), String>) -> Harness<'static, deep_search::ui::App> {
+fn shell_harness(tree: &Tree, log: &ShellLog, answer: Result<(), ShellError>) -> Harness<'static, deep_search::ui::App> {
     let data = tree.data.clone();
     let root = tree.root.clone();
-    let mut settings = Settings::default();
+    let mut settings = french();
     settings.folders = vec![root.clone()];
     settings.enabled_roots = Some(vec![root]);
     let runner = log.runner(answer);
@@ -162,7 +179,7 @@ fn type_query(h: &mut Harness<'static, deep_search::ui::App>, text: &str) {
 fn full_journey_with_captures() {
     let _gpu = gpu();
     let tree = Tree::new("journey");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
 
     // Accueil : les fichiers récents des dossiers personnels.
     settle(&mut h, "accueil", |h| has_text(h, "Modifiés récemment"));
@@ -243,7 +260,7 @@ fn full_journey_with_captures() {
     settle(&mut h, "fermeture des réglages", |h| !has_text(h, "Vie privée"));
 
     // Thème clair.
-    let mut light = Settings::default();
+    let mut light = french();
     light.theme = deep_search::ui::ThemeChoice::Light;
     let tree2 = Tree::new("journey_light");
     let mut h2 = app_harness(&tree2, egui::vec2(1180.0, 760.0), light);
@@ -262,7 +279,7 @@ fn full_journey_with_captures() {
 fn risky_files_ask_before_opening_and_default_to_cancel() {
     let _gpu = gpu();
     let tree = Tree::new("risky");
-    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), french());
     type_query(&mut h, "installateur");
     settle(&mut h, "résultat", |h| has_text(h, "installateur.exe"));
 
@@ -374,7 +391,7 @@ fn a_file_gone_since_indexing_is_reported_and_removed_from_the_list() {
     let _gpu = gpu();
     let tree = Tree::new("disparu");
     let log = ShellLog::default();
-    let mut h = shell_harness(&tree, &log, Err("Ce fichier n'existe plus à cet emplacement.".to_owned()));
+    let mut h = shell_harness(&tree, &log, Err(ShellError::Missing));
     type_query(&mut h, "annuel");
     settle(&mut h, "résultat", |h| has_text(h, "rapport annuel.txt"));
     h.key_press(Key::Enter);
@@ -390,7 +407,7 @@ fn a_file_gone_since_indexing_is_reported_and_removed_from_the_list() {
 fn deceptive_names_are_defused_and_flagged() {
     let _gpu = gpu();
     let tree = Tree::new("spoof");
-    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), french());
     type_query(&mut h, "fdp.exe");
     // Le nom cherché figure déjà dans la barre de recherche : c'est la ligne qu'il faut attendre.
     settle(&mut h, "résultat", |h| has_text(h, "fdp.exe, ") && has_text(h, "caractères invisibles"));
@@ -411,7 +428,7 @@ fn deceptive_names_are_defused_and_flagged() {
 fn keyboard_moves_through_results_and_escape_clears() {
     let _gpu = gpu();
     let tree = Tree::new("keys");
-    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     let selected = |h: &Harness<'_, deep_search::ui::App>| h.state().selected_path();
@@ -439,7 +456,7 @@ fn keyboard_moves_through_results_and_escape_clears() {
 fn narrow_window_stays_usable() {
     let _gpu = gpu();
     let tree = Tree::new("narrow");
-    let mut h = app_harness(&tree, egui::vec2(640.0, 420.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(640.0, 420.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     capture(&mut h, "11-fenetre-etroite");
@@ -449,7 +466,7 @@ fn narrow_window_stays_usable() {
 fn hostile_input_never_breaks_the_interface() {
     let _gpu = gpu();
     let tree = Tree::new("hostile");
-    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1000.0, 680.0), french());
     wait_ready_any(&mut h);
     for q in [
         "\"", "«", "re:(", "size:", "date:", "ext:", "****", "???", "\\", "C:", "-", "--", "il y a", "plus de",
@@ -468,7 +485,7 @@ fn hostile_input_never_breaks_the_interface() {
 fn every_script_on_disk_has_a_font() {
     let _gpu = gpu();
     let tree = Tree::new("glyphs");
-    let mut h = app_harness(&tree, egui::vec2(900.0, 600.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(900.0, 600.0), french());
     let samples = "Été Ñandú Привет Γειά مرحبا שלום 日本語 ひらがな カタカナ 中文 한국어 ไทย हिन्दी 🎉 ★ →";
     type_query(&mut h, samples);
     for _ in 0..10 {
@@ -528,7 +545,7 @@ fn type_text(h: &mut App<'_>, text: &str) {
 fn a_menu_acts_on_the_file_it_was_opened_on_even_if_the_list_changes() {
     let _gpu = gpu();
     let tree = Tree::new("menu");
-    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     settle(&mut h, "lecture finie", |h| !has_text(h, "lecture en cours") && !has_text(h, "mise à jour"));
@@ -590,7 +607,7 @@ fn a_double_click_opens_the_file_under_the_pointer_from_the_home_screen() {
 fn typing_always_reaches_the_search_field() {
     let _gpu = gpu();
     let tree = Tree::new("focus");
-    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     for button in ["Exact", "Dans le texte", "Images", "Tout"] {
@@ -619,7 +636,7 @@ fn typing_always_reaches_the_search_field() {
 fn a_new_search_selects_its_best_result() {
     let _gpu = gpu();
     let tree = Tree::new("meilleur");
-    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     h.key_press(Key::ArrowDown);
@@ -642,7 +659,7 @@ fn a_new_search_selects_its_best_result() {
 fn filters_leave_quoted_text_alone() {
     let _gpu = gpu();
     let tree = Tree::new("guillemets");
-    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), french());
     let quoted = "\"note type:image jointe\"";
     type_query(&mut h, quoted);
     steps(&mut h, 4);
@@ -666,7 +683,7 @@ fn content_results_follow_the_chosen_order() {
     for (name, size) in [("moyen.txt", 40_000), ("petit.txt", 200), ("grand.txt", 900_000), ("mini.txt", 20)] {
         std::fs::write(dir.join(name), format!("girafe {}", "x ".repeat(size / 2))).unwrap();
     }
-    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     settle(&mut h, "lecture finie", |h| !has_text(h, "lecture en cours"));
@@ -696,7 +713,7 @@ fn everything_stays_reachable_in_the_smallest_window() {
     let tree = Tree::new("petite");
     let size = egui::vec2(640.0, 420.0);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-    let mut h = app_harness(&tree, size, Settings::default());
+    let mut h = app_harness(&tree, size, french());
     type_query(&mut h, "installateur");
     settle(&mut h, "résultat", |h| has_text(h, "installateur.exe"));
     let inside = |h: &App<'_>, label: &str| {
@@ -740,7 +757,7 @@ fn everything_stays_reachable_in_the_smallest_window() {
 fn zooming_keeps_the_text_readable() {
     let _gpu = gpu();
     let tree = Tree::new("zoom");
-    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     settle(&mut h, "aperçu", |h| has_text(h, "Le rapport annuel parle"));
@@ -784,7 +801,7 @@ fn enter_waits_for_the_results_of_what_was_just_typed() {
 fn ctrl_c_copies_the_selected_preview_text_or_else_the_path() {
     let _gpu = gpu();
     let tree = Tree::new("copie");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
     type_query(&mut h, "rapport annuel");
     settle(&mut h, "aperçu", |h| has_text(h, "Le rapport annuel parle"));
     h.event(egui::Event::Copy);
@@ -819,7 +836,7 @@ fn ctrl_c_copies_the_selected_preview_text_or_else_the_path() {
 fn fast_typing_never_loses_a_letter() {
     let _gpu = gpu();
     let tree = Tree::new("frappe");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
     settle(&mut h, "accueil", |h| has_text(h, "Modifiés récemment"));
     // Une lettre par image, avec les touches enfoncées et relâchées comme sur un vrai clavier.
     for (key, letter) in [(Key::F, "f"), (Key::A, "a"), (Key::C, "c"), (Key::T, "t"), (Key::U, "u"), (Key::R, "r")] {
@@ -846,7 +863,7 @@ fn fast_typing_never_loses_a_letter() {
 fn new_results_only_close_the_menu_of_a_file() {
     let _gpu = gpu();
     let tree = Tree::new("menus");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
     type_query(&mut h, "rapport");
     wait_index(&mut h);
     settle(&mut h, "fin de lecture", |h| !has_text(h, "lecture en cours") && !has_text(h, "mise à jour"));
@@ -949,7 +966,7 @@ fn the_space_view_shows_what_fills_the_disk() {
         (deep_search::ui::ThemeChoice::Dark, 1.5, egui::vec2(1500.0, 900.0), "150"),
         (deep_search::ui::ThemeChoice::Light, 1.0, egui::vec2(640.0, 420.0), "petite"),
     ] {
-        let settings = Settings { theme, zoom, ..Settings::default() };
+        let settings = Settings { theme, zoom, ..french() };
         let mut h = app_harness(&tree, size, settings);
         wait_heavy(&mut h);
         open_space(&mut h);
@@ -1065,7 +1082,7 @@ fn the_space_view_follows_the_keyboard_and_gives_way_to_a_new_search() {
 fn sizes_are_right_and_follow_the_disk() {
     let _gpu = gpu();
     let tree = heavy_tree("tailles");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
     wait_heavy(&mut h);
     open_space(&mut h);
     assert!(has_text(&h, "dans 373 fichiers"));
@@ -1094,7 +1111,7 @@ fn sizes_are_right_and_follow_the_disk() {
 fn a_result_leads_to_its_place_on_the_map() {
     let _gpu = gpu();
     let tree = heavy_tree("depuis");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
     wait_heavy(&mut h);
     type_query(&mut h, "soirée");
     settle(&mut h, "recherche", |h| has_text(h, "soirée.mp4, "));
@@ -1125,7 +1142,7 @@ fn a_result_leads_to_its_place_on_the_map() {
 fn the_space_view_survives_every_window_size() {
     let _gpu = gpu();
     let tree = heavy_tree("dimensions");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
     wait_heavy(&mut h);
     open_space(&mut h);
     for size in [egui::vec2(640.0, 420.0), egui::vec2(900.0, 430.0), egui::vec2(700.0, 900.0), egui::vec2(1600.0, 1000.0)] {
@@ -1153,7 +1170,7 @@ fn the_space_view_survives_every_window_size() {
 fn an_extension_stands_out_then_leads_to_its_files() {
     let _gpu = gpu();
     let tree = heavy_tree("extensions");
-    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
     wait_heavy(&mut h);
     open_space(&mut h);
     // Sous la barre, sans rien ouvrir : les extensions les plus lourdes, puis les autres.
@@ -1239,7 +1256,7 @@ fn removed_files_are_struck_out_and_the_map_stays_still() {
     for (theme, name) in [(deep_search::ui::ThemeChoice::Dark, "sombre"), (deep_search::ui::ThemeChoice::Light, "clair")] {
         let tree = heavy_tree("supprimer");
         let bin = Bin::default();
-        let mut h = bin_harness(&tree, &bin, None, Settings { theme, ..Settings::default() });
+        let mut h = bin_harness(&tree, &bin, None, Settings { theme, ..french() });
         let adventure = tree.root.join("Jeux/Aventure");
         let level = adventure.join("niveaux.pak");
         let places = [&level, &tree.root.join("Archives"), &tree.root.join("Vidéos/Mariage/soirée.mp4")].map(|p| tile(&h, p));
@@ -1290,7 +1307,7 @@ fn removing_a_folder_or_for_good_is_confirmed_first() {
     let _gpu = gpu();
     let tree = heavy_tree("confirmer");
     let bin = Bin::default();
-    let mut h = bin_harness(&tree, &bin, None, Settings::default());
+    let mut h = bin_harness(&tree, &bin, None, french());
     let videos = tree.root.join("Vidéos");
     pick(&mut h, "Vidéos, 62 Mo", videos.clone());
     h.key_press(Key::Delete);
@@ -1334,7 +1351,7 @@ fn what_the_bin_refuses_stays_until_the_user_decides() {
     let _gpu = gpu();
     let tree = heavy_tree("refus");
     let bin = Bin::default();
-    let mut h = bin_harness(&tree, &bin, Some(RemoveError::NoBin), Settings::default());
+    let mut h = bin_harness(&tree, &bin, Some(RemoveError::NoBin), french());
     let model = tree.root.join("modèle.safetensors");
     pick(&mut h, "modèle.safetensors, 24 Mo", model.clone());
     h.get_by_label("Mettre à la Corbeille").click();
@@ -1366,7 +1383,7 @@ fn what_the_bin_refuses_stays_until_the_user_decides() {
     // Un fichier occupé reste là, et la raison est dite.
     let tree = heavy_tree("occupe");
     let busy = RemoveError::Failed("Un programme s'en sert.".to_owned());
-    let mut h = bin_harness(&tree, &Bin::default(), Some(busy), Settings::default());
+    let mut h = bin_harness(&tree, &Bin::default(), Some(busy), french());
     pick(&mut h, "modèle.safetensors, 24 Mo", tree.root.join("modèle.safetensors"));
     h.key_press(Key::Delete);
     settle(&mut h, "raison", |h| has_text(h, "Un programme s'en sert."));
@@ -1378,7 +1395,7 @@ fn what_the_bin_refuses_stays_until_the_user_decides() {
 fn an_empty_list_fills_up_even_while_the_window_is_in_the_background() {
     let _gpu = gpu();
     let tree = Tree::new("arriere_plan");
-    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), Settings::default());
+    let mut h = app_harness(&tree, egui::vec2(1100.0, 700.0), french());
     // La recherche part avant que l'index soit prêt, dans une fenêtre qui n'a pas le focus.
     let in_background = |h: &mut App<'_>| {
         let viewport = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
@@ -1408,7 +1425,7 @@ fn a_program_only_its_content_betrays_still_needs_an_agreement() {
     let _gpu = gpu();
     let tree = Tree::new("consentement");
     let log = ShellLog::default();
-    let mut h = shell_harness(&tree, &log, Err(deep_search::platform::NEEDS_CONSENT.to_owned()));
+    let mut h = shell_harness(&tree, &log, Err(ShellError::NeedsConsent));
     type_query(&mut h, "annuel");
     settle(&mut h, "résultat", |h| has_text(h, "rapport annuel.txt"));
     h.key_press(Key::Enter);
@@ -1417,4 +1434,250 @@ fn a_program_only_its_content_betrays_still_needs_an_agreement() {
     settle(&mut h, "accord", |_| log.calls().len() == 2);
     let asked: Vec<ShellAction> = log.calls().iter().map(|c| c.0).collect();
     assert_eq!(asked, [ShellAction::Open, ShellAction::OpenAnyway]);
+}
+
+// ---------------------------------------------------------------------------
+// En anglais
+// ---------------------------------------------------------------------------
+
+/// Une arborescence anglaise : le moindre accent à l'écran trahit un texte oublié.
+fn english_tree(tag: &str) -> Tree {
+    const MB: u64 = 1 << 20;
+    let tree = Tree::empty(tag, "Disk");
+    let texts: &[(&str, &[u8])] = &[
+        ("Documents/Accounting/Invoice_ACME_2024.pdf", b"%PDF-1.4"),
+        ("Documents/Accounting/invoice_hosting.pdf", b"%PDF-1.4"),
+        ("Documents/Reports/Final_Report_2024.docx", b"PK"),
+        ("Documents/Reports/annual report.txt", b"The annual report covers the budget.\nSecond line."),
+        ("Documents/Reports/draft report.txt", b"notes\n"),
+        ("Projects/deep_search/gui_search.py", b"import os\n"),
+        ("Downloads/installer.exe", b"MZ"),
+    ];
+    for (name, body) in texts {
+        let path = tree.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let mut heavy: Vec<(String, u64)> = [
+        ("Games/Odyssey/levels.pak", 46),
+        ("Games/Odyssey/sounds.bank", 12),
+        ("Games/Odyssey/odyssey.exe", 5),
+        ("Games/Racing/tracks.ucas", 21),
+        ("Videos/Wedding/ceremony.mp4", 34),
+        ("Videos/Wedding/evening.mp4", 19),
+        ("Videos/Tutorial.mkv", 9),
+        ("Pictures/panorama.tif", 8),
+        ("Documents/thesis.pdf", 6),
+        ("Documents/measurements.csv", 3),
+        ("Archives/backup 2023.zip", 28),
+        ("Archives/old projects.7z", 7),
+        ("model.safetensors", 24),
+    ]
+    .iter()
+    .map(|(name, mb)| ((*name).to_owned(), mb * MB))
+    .collect();
+    heavy.extend((0..60).map(|i| (format!("Pictures/Holidays/IMG_{i:03}.jpg"), 200_000 + 9_000 * i)));
+    for (name, size) in heavy {
+        let path = tree.root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        reserve(&std::fs::File::create(path).unwrap(), size);
+    }
+    tree
+}
+
+/// Aucun texte de cet écran n'est resté en français.
+fn assert_english(h: &App<'_>, screen: &str) {
+    const WORDS: [&str; 12] = ["le", "la", "les", "des", "du", "dans", "de", "une", "est", "sur", "et", "aucun"];
+    let nodes: Vec<String> = h
+        .query_all_by_label_contains("")
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|label| label != "Français")
+        .collect();
+    assert!(nodes.len() > 10, "{screen} : écran presque vide, {nodes:?}");
+    for label in nodes {
+        let accented = label.chars().any(|c| "éèêëàâçùûôîïœÉÈÀÇ«»".contains(c));
+        let french = label.to_lowercase().split(|c: char| !c.is_alphabetic()).any(|w| WORDS.contains(&w));
+        assert!(!accented && !french, "{screen} : « {label} »");
+    }
+}
+
+/// Le premier de ce nom : la phrase comprise, plus bas, peut porter le même mot.
+fn click_filter(h: &App<'_>, name: &str) {
+    h.get_all_by_label(name).next().unwrap().click();
+}
+
+fn check(h: &mut App<'static>, screen: &str) {
+    capture(h, &format!("en-{screen}"));
+    assert_english(h, screen);
+}
+
+#[test]
+fn the_search_speaks_english_from_start_to_finish() {
+    let _gpu = gpu();
+    let tree = english_tree("english");
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), english());
+    settle(&mut h, "accueil", |h| has_text(h, "Recently modified in your folders") && has_text(h, "Disk: 94 items"));
+    check(&mut h, "home");
+
+    type_query(&mut h, "reprot");
+    settle(&mut h, "correction", |h| has_text(h, "Did you mean"));
+    assert!(has_text(&h, "Final_Report_2024.docx"));
+    check(&mut h, "typo");
+
+    type_query(&mut h, "annual report");
+    settle(&mut h, "aperçu", |h| has_text(h, "The annual report covers"));
+    check(&mut h, "results");
+    h.get_by_label_contains("annual report.txt, ").click_secondary();
+    settle(&mut h, "menu", |h| has_text(h, "Copy the path"));
+    check(&mut h, "menu");
+    h.key_press(Key::Escape);
+    steps(&mut h, 4);
+
+    type_query(&mut h, "pdf invoice over 1 byte");
+    settle(&mut h, "reformulation", |h| has_text(h, "PDFs") && has_text(h, "over 1 B") && has_text(h, "whose name contains “invoice”"));
+    assert!(has_text(&h, "Invoice_ACME_2024.pdf") && !has_text(&h, "thesis.pdf"));
+    check(&mut h, "plain-words");
+
+    // Le filtre des dossiers écrit un mot anglais dans la recherche, et le retire.
+    type_query(&mut h, "games");
+    settle(&mut h, "dossier trouvé", |h| has_text(h, "Games, "));
+    click_filter(&h, "Folders");
+    settle(&mut h, "filtre", |h| h.state().query() == "games type:folder");
+    h.get_by_label("All").click();
+    settle(&mut h, "sans filtre", |h| h.state().query() == "games");
+
+    type_query(&mut h, "size:huge");
+    settle(&mut h, "erreur", |h| has_text(h, "Unreadable size"));
+    check(&mut h, "error");
+
+    type_query(&mut h, "xqzwvkjh type:image");
+    settle(&mut h, "aucun résultat", |h| has_text(h, "Nothing matches “xqzwvkjh"));
+    check(&mut h, "nothing");
+    h.get_by_label("Search for these words inside files").click();
+    settle(&mut h, "contenu", |h| h.state().content_mode());
+    type_query(&mut h, "budget");
+    settle(&mut h, "contenu trouvé", |h| has_text(h, "read contains these words") && has_text(h, "annual report.txt, "));
+    check(&mut h, "inside-files");
+    h.get_by_label("Inside files").click();
+    steps(&mut h, 2);
+
+    h.get_by_label_contains("Drives and folders: Disk").click();
+    settle(&mut h, "lecteurs", |h| has_text(h, "Indexed drives and folders"));
+    capture(&mut h, "en-drives");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+
+    type_query(&mut h, "installer");
+    settle(&mut h, "programme", |h| has_text(h, "installer.exe, "));
+    h.key_press(Key::Enter);
+    settle(&mut h, "question", |h| has_text(h, "This file can run a program"));
+    check(&mut h, "risky");
+    h.key_press(Key::Enter);
+    settle(&mut h, "annulation", |h| !has_text(h, "This file can run a program"));
+
+    h.key_press(Key::F1);
+    settle(&mut h, "aide", |h| has_text(h, "Search the way you speak"));
+    capture(&mut h, "en-help");
+    h.key_press(Key::Escape);
+    settle(&mut h, "fermeture", |h| !has_text(h, "Search the way you speak"));
+    h.get_by_label("Settings").click();
+    settle(&mut h, "réglages", |h| has_text(h, "Privacy"));
+    check(&mut h, "settings");
+    h.key_press(Key::Escape);
+    settle(&mut h, "fermeture des réglages", |h| !has_text(h, "Privacy"));
+    h.set_size(egui::vec2(640.0, 420.0));
+    steps(&mut h, 6);
+    check(&mut h, "small");
+    assert_eq!(h.state().panic_count(), 0);
+}
+
+#[test]
+fn the_disk_map_speaks_english_from_start_to_finish() {
+    let _gpu = gpu();
+    let tree = english_tree("english_map");
+    let bin = Bin::default();
+    let bin_name = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
+    let to_bin = format!("Move to the {bin_name}");
+    let (data, root, remover) = (tree.data.clone(), tree.root.clone(), bin.remover(&tree, None));
+    let settings = Settings { folders: vec![root.clone()], enabled_roots: Some(vec![root]), ..english() };
+    let mut h: App<'static> = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1180.0, 760.0))
+        .with_step_dt(0.05)
+        .with_max_steps(400)
+        .wgpu()
+        .build_eframe(move |cc| build_app(cc, data, settings, None, true).with_remover(remover));
+    settle(&mut h, "indexation", |h| has_text(h, "Disk: 94 items"));
+    open_space(&mut h);
+    check(&mut h, "map");
+
+    h.get_by_label("Largest files").click();
+    settle(&mut h, "plus gros fichiers", |h| has_text(h, "levels.pak, 46 MB"));
+    pick(&mut h, "levels.pak, 46 MB", tree.root.join("Games/Odyssey/levels.pak"));
+    h.key_press(Key::Delete);
+    settle(&mut h, "fichier barré", |h| has_text(h, "levels.pak, 46 MB, deleted"));
+    assert!(has_text(&h, "46 MB deleted") && has_text(&h, &format!("In the {bin_name}")));
+    pick(&mut h, "ceremony.mp4, 34 MB", tree.root.join("Videos/Wedding/ceremony.mp4"));
+    h.key_press(Key::Delete);
+    settle(&mut h, "second fichier barré", |h| has_text(h, "ceremony.mp4, 34 MB, deleted"));
+    h.get_by_label_contains("backup 2023.zip, 28 MB").click_secondary();
+    settle(&mut h, "menu", |h| has_text(h, "Delete for good…"));
+    check(&mut h, "map-menu");
+    h.key_press(Key::Escape);
+    steps(&mut h, 4);
+    check(&mut h, "deleted");
+
+    // Un dossier se confirme, et la question dit ce qu'il contient.
+    h.get_by_label("Contents").click();
+    settle(&mut h, "contenu", |h| has_text(h, "Archives, 35 MB"));
+    pick(&mut h, "Archives, 35 MB", tree.root.join("Archives"));
+    h.key_press(Key::Delete);
+    settle(&mut h, "question", |h| has_text(h, "It contains 2 files, 35 MB in all."));
+    check(&mut h, "map-question");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &to_bin).click();
+    settle(&mut h, "dossier barré", |h| has_text(h, "Archives, 35 MB, deleted"));
+
+    h.get_by_label("Extensions").click();
+    settle(&mut h, "extensions", |h| has_text(h, "Highlight") || has_text(h, ".mp4  ") || has_text(h, ".mp4, 53 MB"));
+    check(&mut h, "map-extensions");
+    h.set_size(egui::vec2(640.0, 420.0));
+    steps(&mut h, 6);
+    check(&mut h, "map-small");
+    assert_eq!(h.state().panic_count(), 0);
+}
+
+#[test]
+fn the_language_changes_on_the_spot_and_is_remembered() {
+    let _gpu = gpu();
+    let tree = english_tree("language");
+    let mut h = app_harness(&tree, egui::vec2(1180.0, 760.0), french());
+    type_query(&mut h, "pdf invoice");
+    settle(&mut h, "résultats", |h| has_text(h, "Des PDF") && has_text(h, "Invoice_ACME_2024.pdf"));
+    let chosen = h.state().selected_path();
+    assert!(chosen.is_some() && has_text(&h, "Taille"));
+
+    h.get_by_label("Réglages").click();
+    settle(&mut h, "réglages", |h| has_text(h, "Vie privée"));
+    h.get_by_label("English").click();
+    // La fenêtre reste ouverte, et tout ce qui était déjà écrit se traduit.
+    settle(&mut h, "réglages en anglais", |h| has_text(h, "Privacy") && has_text(h, "PDFs") && !has_text(h, "Des PDF"));
+    steps(&mut h, 10);
+    assert_english(&h, "après le changement");
+    assert_eq!(h.state().selected_path(), chosen, "le fichier choisi reste choisi");
+    let saved = || std::fs::read_to_string(tree.data.join("settings.json")).unwrap_or_default();
+    settle(&mut h, "enregistrement", |_| saved().contains("\"language\": \"English\""));
+
+    // Un filtre posé dans une langue se retire dans l'autre.
+    h.key_press(Key::Escape);
+    settle(&mut h, "fermeture", |h| !has_text(h, "Privacy"));
+    type_query(&mut h, "games type:dossier");
+    settle(&mut h, "filtre français", |h| has_text(h, "Games, "));
+    click_filter(&h, "Folders");
+    settle(&mut h, "filtre retiré", |h| h.state().query() == "games");
+
+    h.get_by_label("Settings").click();
+    settle(&mut h, "réglages", |h| has_text(h, "Privacy"));
+    h.get_by_label("Français").click();
+    settle(&mut h, "retour au français", |h| has_text(h, "Vie privée") && !has_text(h, "Privacy"));
+    assert_eq!(h.state().panic_count(), 0);
 }
