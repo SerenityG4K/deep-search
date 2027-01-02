@@ -64,7 +64,7 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: Engine and system tests
-        run: cargo test --locked --lib --bins --test pdf
+        run: cargo test --locked --lib --bins --test pdf --test dsq
 
       # Rendering needs a GPU driver, which the Windows runners do not have.
       - name: Interface tests

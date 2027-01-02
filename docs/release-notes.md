@@ -1,3 +1,7 @@
+## Fixed in 2.2.1
+
+- `dsq` answers at once in folders whose names contain no usable words, such as temporary and system folders (`/usr`). It could wait two minutes before answering.
+
 ## New in 2.2
 
 - **The interface speaks English.** It follows the language of your system, English or French, and you can change it in the settings without restarting. The `dsq` command follows the same choice.

@@ -23,7 +23,7 @@
 6.  **Displayed text:** write both languages on the spot, French first: `t!("Ouvrir", "Open")`, `tf!("dans {name}", "in {name}")` for a composed text, `Both` and `Noun` in tables. Both versions must sound natural, so reorder words or change the sentence when needed. Numbers, sizes, dates and plurals go through `ui/format.rs`, `format_size` and `Noun::agreed`, which follow the language.
 
 ## 🧪 Testing & Verification
-*   `cargo test` runs everything: unit tests per module, `tests/ui.rs` and `tests/pdf.rs`.
+*   `cargo test` runs everything: unit tests per module, `tests/ui.rs`, `tests/pdf.rs` and `tests/dsq.rs`, which runs the real command.
 *   `tests/ui.rs` drives the real `App` offscreen (`egui_kittest` + wgpu) with a real engine on a temporary tree. Set `DEEPSEARCH_CAPTURE=<dir>` to save PNG captures, and look at them after any UI change: layout bugs do not fail logic tests.
 *   **GPU tests are serialized** by a mutex in `tests/ui.rs`: creating wgpu devices in parallel crashes the driver with an access violation, even without our code.
 *   Test trees for the UI live in `CARGO_TARGET_TMPDIR`, not `%TEMP%`: the engine ranks `%TEMP%` as noise, so it would not feed the vocabulary or be read by content search. For the same reason, never point `CARGO_TARGET_DIR` inside `%TEMP%`. `DEEPSEARCH_TEST_DIR` moves them, for screenshots whose paths say nothing about the computer.

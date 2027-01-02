@@ -152,8 +152,8 @@ fn main() {
 
     // Le vocabulaire sert à corriger les fautes : on l'attend pour répondre comme l'interface.
     let deadline = Instant::now() + Duration::from_secs(120);
-    while engine.snapshot().entry_count() > 0 && engine.snapshot().dict.is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    while !engine.vocabulary_ready() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
     }
 
     if args.stats || args.bench {

@@ -3,7 +3,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -212,6 +212,10 @@ struct Shared {
     version: AtomicU64,
     dict: RwLock<Arc<TokenDict>>,
     dict_dirty: Mutex<Option<Instant>>,
+    /// Change sous le verrou de `dict_dirty` : une demande est en attente, ou en cours, ou finie.
+    dict_building: AtomicBool,
+    /// Racines annoncées prêtes dont l'index n'est pas encore publié : voir `Settling`.
+    settling: AtomicUsize,
     dict_signal: Condvar,
     /// Des changements en direct attendent d'enrichir le vocabulaire, sans urgence.
     dict_live_stale: AtomicBool,
@@ -330,6 +334,8 @@ impl Engine {
             version: AtomicU64::new(0),
             dict: RwLock::new(Arc::new(TokenDict::default())),
             dict_dirty: Mutex::new(None),
+            dict_building: AtomicBool::new(false),
+            settling: AtomicUsize::new(0),
             dict_signal: Condvar::new(),
             dict_live_stale: AtomicBool::new(false),
             learned: RwLock::new(Arc::new(learned)),
@@ -435,6 +441,17 @@ impl Engine {
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
         self.shared.snapshot.read().clone()
+    }
+
+    /// Le vocabulaire correspond-il à l'index ? Il peut rester vide pour de bon : un dossier
+    /// temporaire ou système n'en fournit pas, ni des noms sans aucun mot.
+    pub fn vocabulary_ready(&self) -> bool {
+        // Les racines d'abord : chacune demande son vocabulaire avant d'en avoir fini.
+        if self.shared.settling.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        let waiting = self.shared.dict_dirty.lock();
+        waiting.is_none() && !self.shared.dict_building.load(Ordering::SeqCst)
     }
 
     pub fn roots(&self) -> Vec<RootView> {
@@ -804,6 +821,23 @@ fn publish(shared: &Shared) {
     (shared.wake)();
 }
 
+/// Vit entre l'annonce d'une racine prête et la publication de son index. Pendant ce temps, une
+/// recherche porterait encore sur l'index d'avant.
+struct Settling<'a>(&'a AtomicUsize);
+
+impl<'a> Settling<'a> {
+    fn begin(shared: &'a Shared) -> Settling<'a> {
+        shared.settling.fetch_add(1, Ordering::SeqCst);
+        Settling(&shared.settling)
+    }
+}
+
+impl Drop for Settling<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn mark_dict_dirty(shared: &Shared) {
     *shared.dict_dirty.lock() = Some(Instant::now());
     shared.dict_signal.notify_all();
@@ -976,6 +1010,7 @@ fn catch_up(shared: &Arc<Shared>, spec: &RootSpec, cancel: &Arc<AtomicBool>) -> 
     let worth_saving = reached.usn - from.usn >= SAVE_AFTER || now.saturating_sub(before.saved_at) >= DAY;
     // Compté avant d'annoncer que tout est prêt : quitter à cet instant attend l'écriture.
     shared.saving.fetch_add(1, Ordering::SeqCst);
+    let settling = Settling::begin(shared);
     with_slot(shared, root, cancel, |slot| {
         slot.provenance.position = Some(reached);
         if fresh_enough {
@@ -987,6 +1022,7 @@ fn catch_up(shared: &Arc<Shared>, spec: &RootSpec, cancel: &Arc<AtomicBool>) -> 
     if changed {
         mark_dict_dirty(shared);
     }
+    drop(settling);
     if worth_saving {
         save_index(shared, root, cancel);
     }
@@ -1059,6 +1095,7 @@ fn walk_everything(
     // Lecteur débranché, dossier disparu : un parcours vide ne doit jamais remplacer
     // l'index ni le cache. La racine sera relue à son retour.
     if stats.root_failed.load(Ordering::SeqCst) || std::fs::symlink_metadata(&spec.path).is_err() {
+        let _settling = Settling::begin(shared);
         with_slot(shared, &spec.path, cancel, |slot| {
             slot.spec.ready = false;
             slot.walking = false;
@@ -1081,6 +1118,7 @@ fn walk_everything(
     let _turn = turn.lock();
     let now = unix_now();
     shared.saving.fetch_add(1, Ordering::SeqCst);
+    let settling = Settling::begin(shared);
     let replaced = with_slot(shared, &spec.path, cancel, |slot| {
         slot.segments = segments;
         slot.generation += 1;
@@ -1109,6 +1147,7 @@ fn walk_everything(
     if replaced.is_some() {
         publish(shared);
         mark_dict_dirty(shared);
+        drop(settling);
         follow_folders(shared, &spec.path, cancel, started);
         save_index(shared, &spec.path, cancel);
     }
@@ -1345,6 +1384,7 @@ fn dict_loop(shared: &Arc<Shared>) {
             }
             *dirty = None;
             first_dirty = None;
+            shared.dict_building.store(true, Ordering::SeqCst);
         }
         let snapshot = shared.snapshot.read().clone();
         let built = shared.dict_pool().install(|| catch_unwind(AssertUnwindSafe(|| TokenDict::build(&snapshot.segments))));
@@ -1354,6 +1394,7 @@ fn dict_loop(shared: &Arc<Shared>) {
             *shared.dict.write() = Arc::new(dict);
             publish(shared);
         }
+        shared.dict_building.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1584,6 +1625,23 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn the_vocabulary_is_ready_even_when_nothing_feeds_it() {
+        // Le dossier temporaire est un emplacement bruyant : aucun de ses noms n'y entre.
+        let r = rig("vocabulaire");
+        wait_until("vocabulaire", || r.engine.vocabulary_ready());
+        let snapshot = r.engine.snapshot();
+        assert!(snapshot.entry_count() > 0, "une racine prête est déjà publiée");
+        assert!(snapshot.dict.is_empty());
+        mark_dict_dirty(&r.engine.shared);
+        assert!(!r.engine.vocabulary_ready(), "une nouvelle demande est en attente");
+        let settling = Settling::begin(&r.engine.shared);
+        wait_until("reconstruction", || r.engine.shared.dict_dirty.lock().is_none());
+        assert!(!r.engine.vocabulary_ready(), "une racine n'a pas fini de publier");
+        drop(settling);
+        wait_until("vocabulaire refait", || r.engine.vocabulary_ready());
     }
 
     #[test]
